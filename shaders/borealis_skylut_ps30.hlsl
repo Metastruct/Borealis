@@ -10,7 +10,7 @@ const float4 Constants2 : register(c2);
 #define MOON_I     Constants1.w
 #define MOON_RGB   Constants2.x
 #define LUT_H      Constants2.y
-#define SUN_I      20.0
+#define SUN_I      (20.0 * Constants2.z)
 
 #define R_EARTH 6371.0
 #define R_ATMO  6471.0

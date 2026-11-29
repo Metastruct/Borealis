@@ -55,9 +55,20 @@ local GRADIENT = Material("gui/gradient_down")
 local MODE_NAMES = { [0] = "MANUAL", [1] = "REALTIME", [2] = "DEMO" }
 local MONTHS = { "J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D" }
 
+local function dayLabel(sec)
+	local minutes = math.Round(sec / 60)
+	local hours = math.floor(minutes / 60)
+	if hours == 0 then return minutes .. "M" end
+	if minutes % 60 == 0 then return hours .. "H" end
+
+	return string.format("%dH %02dM", hours, minutes % 60)
+end
+
 local EFFECT_GROUPS = {
 	{ "SKY", {
-		{ "borealis_procsky", "Atmosphere", "Shift sky colour with the time of day" },
+		{ "borealis_procsky", "Atmosphere", "Shift sky colour with the time of day", children = {
+			{ "borealis_sky_brightness", "Brightness", "Set sky brightness", slider = { 0.5, 2, 2 } },
+		} },
 		{ "borealis_clouds", "Clouds", "Drift clouds across the sky" },
 		{ "borealis_vclouds", "Volumetric clouds", "Replace clouds with thick 3D clouds" },
 		{ "borealis_nightsky", "Night sky", "Fill the night with stars and the milky way" },
@@ -104,6 +115,7 @@ local EFFECT_GROUPS = {
 			{ "borealis_sharpen_strength", "Strength", "Set sharpening strength", slider = { 0, 1, 2 } },
 		} },
 		{ "borealis_grade", "Colour grading", "Tint the picture by time of day" },
+		{ "sv_tod_day_length", "Day length", "Set how long a day lasts for all players", slider = { 1 / 6, 24, 2 }, log = true, server = "daylength", format = function(hours) return dayLabel(hours * 3600) end },
 	} },
 }
 
@@ -380,7 +392,7 @@ local function currentCycle()
 end
 
 local function slotCycle(start)
-	if tod.GetMode() == 1 then return (tod.GetRealTime() + (start - os.time()) / 86400) % 1 end
+	if tod.GetMode() == 1 then return (tod.GetRealTime() + (start - tod.GetServerTime()) / tod.GetDayLength()) % 1 end
 
 	return currentCycle()
 end
@@ -600,12 +612,26 @@ function SLIDER:GetValue()
 	return self.ConVar:GetFloat()
 end
 
+function SLIDER:Frac(value)
+	if self.Log then return math.Clamp(math.log(value / self.Min) / math.log(self.Max / self.Min), 0, 1) end
+
+	return math.Clamp((value - self.Min) / (self.Max - self.Min), 0, 1)
+end
+
+function SLIDER:ValueAt(frac)
+	if not self.Log then return math.Round(self.Min + (self.Max - self.Min) * frac, self.Decimals) end
+
+	local value = self.Min * (self.Max / self.Min) ^ frac
+	local unit = 10 ^ (math.floor(math.log10(value)) - 1)
+
+	return math.Round(value / unit) * unit
+end
+
 function SLIDER:Pick()
 	local x = self:ScreenToLocal(gui.MouseX(), 0)
-	local frac = math.Clamp(x / self:GetWide(), 0, 1)
-	self.Picked = math.Round(self.Min + (self.Max - self.Min) * frac, self.Decimals)
+	self.Picked = self:ValueAt(math.Clamp(x / self:GetWide(), 0, 1))
 
-	local step = math.Round((self.Picked - self.Min) / (self.Max - self.Min) * SEGMENTS)
+	local step = math.Round(self:Frac(self.Picked) * SEGMENTS)
 	if self.Step and step ~= self.Step then tick() end
 	self.Step = step
 end
@@ -625,7 +651,11 @@ function SLIDER:OnMouseReleased(code)
 	self:MouseCapture(false)
 	self:Pick()
 	playUI(SOUND.release, TICK_VOLUME)
-	RunConsoleCommand(self.ConVar:GetName(), tostring(self.Picked))
+	if self.OnCommit then
+		self:OnCommit(self.Picked)
+	else
+		RunConsoleCommand(self.ConVar:GetName(), tostring(self.Picked))
+	end
 	self.Picked = nil
 end
 
@@ -635,14 +665,15 @@ end
 
 function SLIDER:Paint(w, h)
 	local value = self:GetValue()
-	local frac = math.Clamp((value - self.Min) / (self.Max - self.Min), 0, 1)
+	local frac = self:Frac(value)
 	local picking = self.Picked ~= nil
 	local hovered = self:IsHovered() or picking
 	local live = not self.Parent or GetConVar("borealis_enabled"):GetBool() and self.Parent:GetBool()
 	local C = self.Grouped and GROUP or COL
 
 	say(self.Label, FONT.body, 0, 0, hovered and C.bright or live and C.mid or C.dim)
-	say(self.Decimals > 0 and string.format("%." .. self.Decimals .. "f", value) or tostring(math.Round(value)), FONT.body, w, 0, live and C.bright or C.dim, TEXT_ALIGN_RIGHT)
+	local label = self.Format and self.Format(value) or self.Decimals > 0 and string.format("%." .. self.Decimals .. "f", value) or tostring(math.Round(value))
+	say(label, FONT.body, w, 0, live and C.bright or C.dim, TEXT_ALIGN_RIGHT)
 
 	local f = reveal(SEGMENTS)
 	local gap = px(3)
@@ -987,7 +1018,9 @@ local function buildStatus(tab, w, h)
 		local cw = say(clock(cycle), FONT.huge, 0, clockY, COL.bright)
 		local ix = cw + px(20)
 		local capY = clockY + H.huge * 0.24 - H.small * 0.24
-		say(mode == 1 and "SERVER CLOCK" or mode == 2 and "DEMO CYCLE" or "FIXED TIME", FONT.small, ix, capY, mode == 1 and COL.mid or COL.amber)
+		local scaled = mode == 1 and tod.GetDayLength() ~= 86400
+		local caption = scaled and dayLabel(tod.GetDayLength()) .. " DAY" or mode == 1 and "SERVER CLOCK" or mode == 2 and "DEMO CYCLE" or "FIXED TIME"
+		say(caption, FONT.small, ix, capY, mode == 1 and not scaled and COL.mid or COL.amber)
 		say(utcLabel(), FONT.small, ix, capY + H.small, COL.dim)
 
 		local colW = math.floor((lw - px(28)) / 2)
@@ -1095,7 +1128,7 @@ local function buildEffects(tab, w, h)
 	local names = { "borealis_enabled" }
 	for _, group in ipairs(EFFECT_GROUPS) do
 		for _, entry in ipairs(group[2]) do
-			names[#names + 1] = entry[1]
+			if not entry.server then names[#names + 1] = entry[1] end
 			for _, child in ipairs(entry.children or {}) do
 				names[#names + 1] = child[1]
 			end
@@ -1152,14 +1185,14 @@ local function buildEffects(tab, w, h)
 		local items, convars = {}, {}
 		for _, entry in ipairs(group[2]) do
 			local convar = GetConVar(entry[1])
-			if convar and (not entry.show or entry.show()) then
+			if convar and (not entry.show or entry.show()) and (not entry.server or isAdmin()) then
 				local children = {}
 				for _, child in ipairs(entry.children or {}) do
 					local childVar = GetConVar(child[1])
 					if childVar then children[#children + 1] = { child, childVar } end
 				end
 
-				local height = rowH
+				local height = entry.slider and sliderStep or rowH
 				if #children > 0 then
 					for _, child in ipairs(children) do
 						height = height + (child[1].slider and sliderStep or rowH)
@@ -1168,7 +1201,7 @@ local function buildEffects(tab, w, h)
 				end
 
 				items[#items + 1] = { entry = entry, convar = convar, children = children, height = height }
-				convars[#convars + 1] = convar
+				if not entry.slider then convars[#convars + 1] = convar end
 			end
 		end
 
@@ -1201,12 +1234,26 @@ local function buildEffects(tab, w, h)
 			if k == split + 1 then x, y = colW + gap, 0 end
 
 			local blockTop = y
-			local toggle = vgui.Create("BorealisToggle", pane)
-			toggle:Setup(item.entry[2], item.convar, item.entry[3])
-			toggle:SetPos(x, y)
-			toggle:SetSize(colW, rowH)
-			toggle.Grouped = #item.children > 0
-			y = y + rowH
+			local entry = item.entry
+			if entry.slider then
+				local slider = vgui.Create("BorealisSlider", pane)
+				slider:Setup(entry[2], entry.slider[1], entry.slider[2], entry.slider[3], item.convar, entry[3])
+				slider.Log = entry.log
+				slider.Format = entry.format
+				if entry.server then
+					slider.OnCommit = function(_, value) control(entry.server, tostring(value)) end
+				end
+				slider:SetPos(x + px(6), y + px(4))
+				slider:SetSize(colW - px(12), sliderH)
+				y = y + sliderStep
+			else
+				local toggle = vgui.Create("BorealisToggle", pane)
+				toggle:Setup(entry[2], item.convar, entry[3])
+				toggle:SetPos(x, y)
+				toggle:SetSize(colW, rowH)
+				toggle.Grouped = #item.children > 0
+				y = y + rowH
+			end
 
 			if #item.children > 0 then
 				local from, stubs = y - px(4), {}

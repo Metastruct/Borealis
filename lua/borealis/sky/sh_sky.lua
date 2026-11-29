@@ -10,11 +10,13 @@ end
 require("skyboxer")
 
 local SKY_ENABLED = CreateClientConVar("borealis_procsky", "1", true, false, "draw the procedural atmosphere sky")
+local SKY_BRIGHTNESS = CreateClientConVar("borealis_sky_brightness", "1", true, false, "light the procedural sky brighter or darker, 1 is the default", 0.25, 4)
 local setConstant = shaderpack.SetConstant
 
 local INTENSITY = 1
 local MOON_INTENSITY = 0.012
 local moonGain = 1
+local skyGain = 1
 local UPDATE_INTERVAL = 0.2
 local HORIZON_ELEVATION = math.rad(2)
 local CLOUD_H = 2
@@ -128,7 +130,7 @@ local function radiance(dx, dy, dz, sun, moon)
 	local ground = b < 0 and disc > 0
 	local len = ground and (-b - sqrt(disc)) or exitDist(ox, oy, oz, dx, dy, dz, R_ATMO)
 
-	local si, mi = 20, 20 * MOON_INTENSITY * moonGain
+	local si, mi = 20 * skyGain, 20 * MOON_INTENSITY * moonGain * skyGain
 	local r, g, bl, t1, t2, t3 = scatter(ox, oy, oz, dx, dy, dz, len, sun.x, sun.y, sun.z, SUN_COL[1] * si, SUN_COL[2] * si, SUN_COL[3] * si)
 	local r2, g2, b2 = scatter(ox, oy, oz, dx, dy, dz, len, moon.x, moon.y, moon.z, MOON_COL[1] * mi, MOON_COL[2] * mi, MOON_COL[3] * mi)
 	r, g, bl = r + r2, g + g2, bl + b2
@@ -203,6 +205,7 @@ local function updateState()
 	local theme = procsky.theme
 	local mul, fogK = theme.tintMul or ONE, theme.fogScale or 1
 	moonGain = theme.moonVisible == false and 0 or 1
+	skyGain = math.Clamp(SKY_BRIGHTNESS:GetFloat(), 0.25, 4)
 
 	local sun, moon, elevation = todLights()
 	sky.sun, sky.moon, sky.elevation = sun, moon, elevation
@@ -335,6 +338,7 @@ local function renderLut()
 	local sun, moon = sky.sun, sky.moon
 	setConstant(LUT_MAT, "$c0", sun.x, sun.y, sun.z)
 	setConstant(LUT_MAT, "$c1", moon.x, moon.y, moon.z, MOON_INTENSITY * moonGain)
+	setConstant(LUT_MAT, "$c2", nil, nil, skyGain)
 
 	render.PushRenderTarget(lut)
 	render.SetMaterial(LUT_MAT)
@@ -415,7 +419,7 @@ local function start()
 		["$alpha_blend"] = 0,
 		["$c0_x"] = 0, ["$c0_y"] = 0, ["$c0_z"] = 1, ["$c0_w"] = LUT_W,
 		["$c1_x"] = 0, ["$c1_y"] = 0, ["$c1_z"] = -1, ["$c1_w"] = 0,
-		["$c2_x"] = 1, ["$c2_y"] = LUT_H, ["$c2_z"] = 0, ["$c2_w"] = 0,
+		["$c2_x"] = 1, ["$c2_y"] = LUT_H, ["$c2_z"] = 1, ["$c2_w"] = 0,
 	})
 
 	updateState()

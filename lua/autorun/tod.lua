@@ -982,7 +982,7 @@ tod.utc_offset = tod.utc_offset or 0
 if SERVER then
 	local checked = -math.huge
 
-	-- rechecked every minute so a DST switch reaches the clients
+	-- rechecked every minute so a DST switch or a CurTime drift reaches the clients
 	function tod.GetUTCOffset()
 		local now = os.time()
 		if now - checked < 60 then return tod.utc_offset end
@@ -991,7 +991,11 @@ if SERVER then
 		local utc = os.date("!*t", now)
 		utc.isdst = os.date("*t", now).isdst
 		local offset = os.difftime(now, os.time(utc))
-		if offset ~= tod.utc_offset then
+		local epoch = now - CurTime()
+		local drifted = not tod.clock_epoch or math.abs(epoch - tod.clock_epoch) > 2
+		if drifted then tod.clock_epoch = epoch end
+
+		if offset ~= tod.utc_offset or drifted then
 			tod.utc_offset = offset
 			if tod.mode then
 				tod.SetMode(tod.mode)
@@ -1006,9 +1010,25 @@ else
 	end
 end
 
+function tod.GetServerTime()
+	local epoch = tod.clock_epoch
+	if not epoch then return os.time() end
+
+	return epoch + CurTime()
+end
+
+tod.day_length_cvar = CreateConVar("sv_tod_day_length", "24", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "real hours a realtime day lasts, 24 follows the clock", 0.1, 24)
+
+function tod.GetDayLength()
+	return math.Clamp(tod.day_length_cvar:GetFloat(), 0.1, 24) * 3600
+end
+
 -- fraction of the day on the server's clock
 function tod.GetRealTime()
-	return ((os.time() + tod.GetUTCOffset()) % 86400) / 86400
+	local offset = tod.GetUTCOffset()
+	local length = tod.GetDayLength()
+
+	return ((tod.GetServerTime() + offset) % length) / length
 end
 
 if CLIENT then
@@ -1019,6 +1039,7 @@ if CLIENT then
 	net.Receive("tod_setmode", function()
 		tod.mode = net.ReadInt(4)
 		tod.utc_offset = net.ReadInt(32)
+		tod.clock_epoch = net.ReadDouble()
 	end)
 
 	net.Receive("tod_forceweather", function()
@@ -1079,6 +1100,7 @@ if SERVER then
 		net.Start("tod_setmode")
 		net.WriteInt(tod.mode, 4)
 		net.WriteInt(offset, 32)
+		net.WriteDouble(tod.clock_epoch or os.time() - CurTime())
 		net.Send(filter or player.GetAll())
 	end
 
@@ -1100,6 +1122,19 @@ if SERVER then
 
 		return true
 	end
+
+	function tod.SetDayLength(hours, reason)
+		hours = math.Clamp(tonumber(hours) or 24, 0.1, 24)
+		tod.day_length_reason = reason
+		tod.day_length_cvar:SetFloat(hours)
+	end
+
+	cvars.AddChangeCallback("sv_tod_day_length", function(_, old, new)
+		logChange("day length", old .. "h", new .. "h", tod.day_length_reason or "sv_tod_day_length")
+		tod.day_length_reason = nil
+
+		if tod.mode == 1 and tod.Enabled() then tod.UpdateClientLightmaps() end
+	end, "tod_day_length")
 end
 
 tod.cvar = CreateConVar("sv_tod", "1", bit.bor(FCVAR_REPLICATED, FCVAR_NOTIFY), "0 = off\n1 = realtime\n2 = demo")

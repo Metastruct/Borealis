@@ -30,6 +30,10 @@ local ACTIONS = {
 
 		tod.SetTime(arg, reason)
 	end,
+	daylength = function(arg, reason)
+		local hours = tonumber(arg)
+		if hours then tod.SetDayLength(hours, reason) end
+	end,
 	weather = function(arg, reason)
 		tod.ForceWeather(arg, reason)
 	end,
