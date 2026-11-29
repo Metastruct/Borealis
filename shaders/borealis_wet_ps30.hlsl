@@ -68,6 +68,7 @@ sampler CoverSpans : register(s6);
 #define UNTRACED_MIN 3.0
 #define UNTRACED_MAX 8.0
 #define SPAN_GROUND_MARGIN 16.0
+#define SPAN_GROUND_TIGHT 2.0
 #define GLOSS_FAR 0.7
 #define GLOSS_SEED (179.0 / 255.0)
 #define FAR_COLUMN 128.0
@@ -199,6 +200,40 @@ float spanGround(float3 p, float margin)
 	return saturate(ground);
 }
 
+float spanFloorAt(float2 col, float z)
+{
+	float4 a, b;
+	CoverSpansFetch(CoverSpans, col, a, b);
+	float4 diff = float4(a.y, a.w, b.y, b.w) - z;
+	float4 dist = abs(diff);
+	float4 pick = step(dist, min(min(dist.x, dist.y), min(dist.z, dist.w)));
+
+	return dot(diff, pick) / dot(pick, 1.0);
+}
+
+float spanGroundTight(float3 p, float3 n)
+{
+	float2 g = (p.xy - COVER_SPANS_MIN) / COVER_SPANS_SIZE * COVER_SPANS_COLUMNS - 0.5;
+	float2 col = floor(g);
+	float2 f = g - col;
+	float z = (p.z - COVER_SPANS_MIN) / COVER_SPANS_SIZE;
+	float4 floors = COVER_SPANS_SIZE * float4(spanFloorAt(col, z), spanFloorAt(col + float2(1.0, 0.0), z), spanFloorAt(col + float2(0.0, 1.0), z), spanFloorAt(col + float2(1.0, 1.0), z));
+	float spread = max(max(floors.x, floors.y), max(floors.z, floors.w)) - min(min(floors.x, floors.y), min(floors.z, floors.w));
+	float4 dist = abs(floors);
+	[branch] if (spread > SPAN_GROUND_MARGIN)
+	{
+		return step(min(min(dist.x, dist.y), min(dist.z, dist.w)), SPAN_GROUND_MARGIN);
+	}
+
+	float span = COVER_SPANS_SIZE / COVER_SPANS_COLUMNS;
+	float ground = lerp(lerp(floors.x, floors.y, f.x), lerp(floors.z, floors.w, f.x), f.y);
+	float2 floorSlope = float2(lerp(floors.y - floors.x, floors.w - floors.z, f.y), lerp(floors.z - floors.x, floors.w - floors.y, f.x)) / span;
+	float2 surfaceSlope = -n.xy / max(n.z, 0.01);
+	float margin = SPAN_GROUND_TIGHT + min(spread, length(floorSlope - surfaceSlope) * span * 0.5);
+
+	return step(abs(ground), margin);
+}
+
 float4 exposure(float3 p, float3 n, float2 eyeCol)
 {
 	float2 g = p.xy / COLUMN - 0.5;
@@ -243,7 +278,17 @@ float4 exposure(float3 p, float3 n, float2 eyeCol)
 
 	[branch] if (GROUND_ONLY > 0.0)
 	{
-		open *= lerp(1.0, spanGround(p, SPAN_GROUND_MARGIN), GROUND_ONLY);
+		float ground;
+		[branch] if (SPAN_ONLY)
+		{
+			ground = spanGroundTight(p, n);
+		}
+		else
+		{
+			ground = spanGround(p, SPAN_GROUND_MARGIN);
+		}
+
+		open *= lerp(1.0, ground, GROUND_ONLY);
 	}
 
 	float below = level - p.z;
