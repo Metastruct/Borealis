@@ -163,7 +163,7 @@ local function start(PIXEL_SHADER, SKY_SHADER, MAP_SHADER)
 		return procsky and procsky.theme or NO_THEME
 	end
 
-	local render_DrawScreenQuad = render.DrawScreenQuad
+	local render_DrawScreenQuad = shaderpack.DrawScreenQuad
 	local render_SetMaterial = render.SetMaterial
 	local function viewRays()
 		local night = nightFactor() * shaderpack.ToneMapScale()

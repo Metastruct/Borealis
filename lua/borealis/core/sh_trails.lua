@@ -84,7 +84,7 @@ end
 
 local function quadRect(px, py, w, h)
 	render.SetScissorRect(px, py, px + w, py + h, true)
-	render.DrawScreenQuad()
+	shaderpack.DrawScreenQuad()
 end
 
 local function paintRect(px, py, w, h)
@@ -97,7 +97,7 @@ local function copyAtlas()
 	render.OverrideAlphaWriteEnable(true, true)
 	render.OverrideBlend(true, BLEND_ONE, BLEND_ZERO, BLENDFUNC_ADD, BLEND_ONE, BLEND_ZERO, BLENDFUNC_ADD)
 	render.SetMaterial(copyMat)
-	render.DrawScreenQuad()
+	shaderpack.DrawScreenQuad()
 	render.OverrideBlend(false)
 	render.OverrideAlphaWriteEnable(false)
 	render.PopRenderTarget()

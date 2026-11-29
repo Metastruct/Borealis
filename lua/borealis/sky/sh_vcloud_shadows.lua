@@ -141,7 +141,7 @@ local function bakeMap()
 	render.PushRenderTarget(shadowMap)
 	render.OverrideAlphaWriteEnable(true, true)
 	render.SetMaterial(MAP_MAT)
-	render.DrawScreenQuad()
+	shaderpack.DrawScreenQuad()
 	render.OverrideAlphaWriteEnable(false)
 	render.PopRenderTarget()
 	mapReady = true

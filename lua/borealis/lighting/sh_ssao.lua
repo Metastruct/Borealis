@@ -75,7 +75,7 @@ local function draw()
 
 	render.PushRenderTarget(rt)
 	render.SetMaterial(AO_MAT)
-	render.DrawScreenQuad()
+	shaderpack.DrawScreenQuad()
 	render.PopRenderTarget()
 
 	BLEND_MAT:SetTexture("$texture2", rt)

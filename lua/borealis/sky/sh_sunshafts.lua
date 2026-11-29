@@ -149,12 +149,12 @@ local function drawShafts()
 
 	render.PushRenderTarget(blurA)
 	render.SetMaterial(BLUR1)
-	render.DrawScreenQuad(true)
+	shaderpack.DrawScreenQuad(true)
 	render.PopRenderTarget()
 
 	render.PushRenderTarget(blurB)
 	render.SetMaterial(BLUR2)
-	render.DrawScreenQuad(true)
+	shaderpack.DrawScreenQuad(true)
 	render.PopRenderTarget()
 
 	local elevation = shaderpack.Elevation(sunDir)

@@ -144,7 +144,7 @@ local function startShader()
 		render.PushRenderTarget(lut.rt, 0, top, LUT_W, bottom - top)
 		render.OverrideAlphaWriteEnable(true, true)
 		render.SetMaterial(BAKE)
-		render.DrawScreenQuad()
+		shaderpack.DrawScreenQuad()
 		render.OverrideAlphaWriteEnable(false)
 		render.PopRenderTarget()
 
@@ -220,7 +220,7 @@ local function startShader()
 		setConstant(READ, "$c3", ep.x - po.x, ep.y - po.y, ep.z - po.z, p.mid - ep.z)
 
 		render.SetMaterial(READ)
-		render.DrawScreenQuad(true)
+		shaderpack.DrawScreenQuad(true)
 	end
 
 	hook.Add("PreDrawTranslucentRenderables", Tag, cacheFog)

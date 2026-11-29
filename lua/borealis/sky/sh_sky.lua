@@ -342,7 +342,7 @@ local function renderLut()
 
 	render.PushRenderTarget(lut)
 	render.SetMaterial(LUT_MAT)
-	render.DrawScreenQuad(true)
+	shaderpack.DrawScreenQuad(true)
 	render.PopRenderTarget()
 end
 
@@ -372,7 +372,7 @@ local function drawSky()
 	MAT:SetMatrix("$viewprojmat", cirrusConstants)
 
 	render.SetMaterial(MAT)
-	render.DrawScreenQuad(true)
+	shaderpack.DrawScreenQuad(true)
 end
 
 local nextUpdate = 0

@@ -271,7 +271,7 @@ local function writeDepthTexture(eye)
 	compositeMat:SetFloat("$c0_x", 1 / w)
 	compositeMat:SetFloat("$c0_y", 1 / h)
 	render.SetMaterial(compositeMat)
-	render.DrawScreenQuad()
+	shaderpack.DrawScreenQuad()
 	render.PopRenderTarget()
 end
 

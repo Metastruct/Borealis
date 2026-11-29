@@ -76,7 +76,7 @@ local function draw()
 	render.UpdateScreenEffectTexture()
 	MAT:SetTexture("$basetexture", render.GetScreenEffectTexture())
 	render.SetMaterial(MAT)
-	render.DrawScreenQuad()
+	shaderpack.DrawScreenQuad()
 end
 
 local running = false

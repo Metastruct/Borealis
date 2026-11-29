@@ -413,6 +413,14 @@ function shaderpack.ScreenQuadRays()
 	return fwd, right, halfW, halfH
 end
 
+local render_DrawScreenQuad, render_EnableClipping = render.DrawScreenQuad, render.EnableClipping
+
+function shaderpack.DrawScreenQuad(...)
+	local clipping = render_EnableClipping(false)
+	render_DrawScreenQuad(...)
+	render_EnableClipping(clipping)
+end
+
 local KEYS = {}
 for i = 0, 3 do
 	local reg = "$c" .. i
