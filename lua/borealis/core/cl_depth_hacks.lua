@@ -395,28 +395,88 @@ opacity.drawWrappers = opacity.drawWrappers or setmetatable({}, { __mode = "k" }
 local drawWrapped, drawWrappers = opacity.drawWrapped, opacity.drawWrappers
 
 local DEPTH_SOLID = CreateMaterial("borealis_opacity_depth_solid", "DepthWrite", { ["$color_depth"] = 1 })
+local DEPTH_SOLID_NOCULL = CreateMaterial("borealis_opacity_depth_solid_nocull", "DepthWrite", { ["$color_depth"] = 1, ["$nocull"] = 1 })
 local entityMeta = FindMetaTable("Entity")
 local innerDrawModel = entityMeta.DrawModel
 local modelDepthMats = {}
 
-local hiddenInfo = {}
+local hiddenInfo, cullInfo = {}, {}
+
+local function flagsOf(name)
+	local mat = Material(name)
+	return mat:IsError() and 0 or mat:GetInt("$flags") or 0, mat
+end
 
 local function isHidden(name)
 	local known = hiddenInfo[name]
 	if known == nil then
-		local mat = Material(name)
-		known = not mat:IsError() and bit.band(mat:GetInt("$flags") or 0, NO_DRAW_FLAG) ~= 0
+		known = bit.band(flagsOf(name), NO_DRAW_FLAG) ~= 0
 		hiddenInfo[name] = known
 	end
 
 	return known
 end
 
+local function isNoCull(name)
+	local known = cullInfo[name]
+	if known == nil then
+		known = bit.band(flagsOf(name), NOCULL) ~= 0
+		cullInfo[name] = known
+	end
+
+	return known
+end
+
+local seeMarks, maskOf, seeMarkOf = {}, {}, {}
+
+local function seeMark(name)
+	local known = seeMarkOf[name]
+	if known then return known end
+
+	local flags, mat = flagsOf(name)
+	local params = {
+		["$color_depth"] = 1,
+		["$nocull"] = bit.band(flags, NOCULL) ~= 0 and 1 or 0,
+		["$wireframe"] = bit.band(flags, WIREFRAME) ~= 0 and 1 or 0,
+	}
+	local key = params["$nocull"] .. params["$wireframe"]
+	local tex = bit.band(flags, ALPHATEST) ~= 0 and mat:GetTexture("$basetexture")
+	if tex and not tex:IsError() then
+		params["$alphatest"] = 1
+		local ref = mat:GetFloat("$alphatestreference")
+		if ref and ref > 0 then
+			params["$alphatestreference"] = ref
+		end
+		key = name
+	else
+		tex = nil
+	end
+
+	local mark = seeMarks[key]
+	if not mark then
+		mark = CreateMaterial("borealis_opacity_nodraw_see/" .. key, "UnlitGeneric", {
+			["$basetexture"] = "color/white",
+			["$no_draw"] = 1,
+		})
+		local mask = CreateMaterial("borealis_opacity_mask/" .. key, "DepthWrite", params)
+		if tex then
+			mask:SetTexture("$basetexture", tex)
+		end
+		seeMarks[key], maskOf[mark] = mark, mask
+	end
+
+	seeMarkOf[name] = mark
+
+	return mark
+end
+
 local function depthOf(name)
 	local depthMat = classify(name)
-	if depthMat == SEE or isHidden(name) then return NO_DRAW end
+	if isHidden(name) then return NO_DRAW end
+	if depthMat == SEE then return seeMark(name) end
+	if depthMat then return depthMat end
 
-	return depthMat or DEPTH_SOLID
+	return isNoCull(name) and DEPTH_SOLID_NOCULL or DEPTH_SOLID
 end
 
 local function buildDepthMats(ent, model, override)
@@ -463,9 +523,10 @@ local innerSetMaterial = render.SetMaterial
 local innerSetRenderTarget = render.SetRenderTarget
 local innerPushRenderTarget = render.PushRenderTarget
 local innerPopRenderTarget = render.PopRenderTarget
+local innerSetStencilEnable = render.SetStencilEnable
 local depthShaders = setmetatable({}, { __mode = "k" })
 local depthTarget, depthFlags
-local onDepth, materialWrites = false, false
+local onDepth, materialWrites, stencilOn = false, false, false
 
 local function setWrites(on)
 	if on then
@@ -518,6 +579,32 @@ local function depthPopRenderTarget(...)
 	syncTarget()
 end
 
+local function depthSetStencilEnable(on)
+	innerSetStencilEnable(on)
+	stencilOn = on
+end
+
+local function drawStencilMask(ent, flags, depthMats)
+	local see = false
+	for i = 1, #depthMats do
+		if maskOf[depthMats[i]] then
+			see = true
+			break
+		end
+	end
+	if not see then return end
+
+	for i = 1, #depthMats do
+		render.MaterialOverrideByIndex(i - 1, maskOf[depthMats[i]] or NO_DRAW)
+	end
+
+	render.OverrideColorWriteEnable(true, false)
+	render.OverrideDepthEnable(true, false)
+	innerDrawModel(ent, flags)
+	render.OverrideColorWriteEnable(false)
+	render.OverrideDepthEnable(false)
+end
+
 local function depthDrawModel(ent, flags)
 	if not onDepth then
 		return innerDrawModel(ent, flags)
@@ -532,6 +619,10 @@ local function depthDrawModel(ent, flags)
 		applyWrites()
 
 		return r
+	end
+
+	if stencilOn then
+		drawStencilMask(ent, flags, depthMats)
 	end
 
 	for i = 1, #depthMats do
@@ -556,13 +647,16 @@ local function depthDraw(self, flags)
 
 	local prevDrawModel, prevSetMaterial = entityMeta.DrawModel, render.SetMaterial
 	local prevSetTarget, prevPushTarget, prevPopTarget = render.SetRenderTarget, render.PushRenderTarget, render.PopRenderTarget
-	local prevTarget, prevFlags, prevOnDepth, prevMaterialWrites = depthTarget, depthFlags, onDepth, materialWrites
+	local prevStencilEnable = render.SetStencilEnable
+	local prevTarget, prevFlags, prevOnDepth, prevMaterialWrites, prevStencilOn = depthTarget, depthFlags, onDepth, materialWrites, stencilOn
 	if prevDrawModel ~= depthDrawModel then
 		innerDrawModel = prevDrawModel
 		innerSetMaterial = prevSetMaterial
 		innerSetRenderTarget = prevSetTarget
 		innerPushRenderTarget = prevPushTarget
 		innerPopRenderTarget = prevPopTarget
+		innerSetStencilEnable = prevStencilEnable
+		stencilOn = false
 	end
 
 	entityMeta.DrawModel = depthDrawModel
@@ -570,6 +664,7 @@ local function depthDraw(self, flags)
 	render.SetRenderTarget = depthSetRenderTarget
 	render.PushRenderTarget = depthPushRenderTarget
 	render.PopRenderTarget = depthPopRenderTarget
+	render.SetStencilEnable = depthSetStencilEnable
 
 	local target = render.GetRenderTarget()
 	depthTarget, depthFlags = target and target:GetName(), flags
@@ -583,7 +678,8 @@ local function depthDraw(self, flags)
 	render.SetRenderTarget = prevSetTarget
 	render.PushRenderTarget = prevPushTarget
 	render.PopRenderTarget = prevPopTarget
-	depthTarget, depthFlags, onDepth, materialWrites = prevTarget, prevFlags, prevOnDepth, prevMaterialWrites
+	render.SetStencilEnable = prevStencilEnable
+	depthTarget, depthFlags, onDepth, materialWrites, stencilOn = prevTarget, prevFlags, prevOnDepth, prevMaterialWrites, prevStencilOn
 	applyWrites()
 	render.MaterialOverrideByIndex()
 	if not ok then
@@ -747,7 +843,8 @@ local function pacDraw(self, flags)
 	if part and pacHidden(part) then return end
 
 	local whole = part and pacMaterial(part, 0)
-	if whole and depthOf(whole) == NO_DRAW then return end
+	local wholeMat = whole and depthOf(whole)
+	if wholeMat == NO_DRAW or maskOf[wholeMat] then return end
 
 	local model = self:GetModel()
 	local depthMats = model and buildDepthMats(self, model, self:GetMaterial())
