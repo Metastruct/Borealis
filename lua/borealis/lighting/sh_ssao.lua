@@ -21,7 +21,7 @@ local CLAMP = 4 + 8
 
 local setConstant, usableRT = shaderpack.SetConstant, shaderpack.UsableRT
 
-local AO_MAT, BLEND_MAT, AO_RT
+local AO_MAT, BLEND_MAT
 local materialSerial = 0
 
 local function build()
@@ -54,20 +54,14 @@ local function build()
 end
 
 local function target(w, h)
-	if usableRT(AO_RT, w, h) then return AO_RT end
-
-	local rt = GetRenderTargetEx("borealis_ssao_" .. w .. "x" .. h, w, h, RT_SIZE_NO_CHANGE, MATERIAL_RT_DEPTH_NONE, CLAMP, 0, IMAGE_FORMAT_RGBA16161616F)
-	if not usableRT(rt, w, h) then return end
-	AO_RT = rt
-
-	return rt
+	return shaderpack.SizedRT("borealis_ssao", w, h, RT_SIZE_NO_CHANGE, MATERIAL_RT_DEPTH_NONE, CLAMP, IMAGE_FORMAT_RGBA16161616F)
 end
 
 local function draw()
-	local depth = render.GetResolvedFullFrameDepth()
+	local depth = depthslices.Depth()
 	if not usableRT(depth) then return end
 
-	local w, h = ScrW(), ScrH()
+	local w, h = shaderpack.ViewSize()
 	local half = HALF_RES:GetBool()
 	local aw, ah = half and math.ceil(w / 2) or w, half and math.ceil(h / 2) or h
 	local rt = target(aw, ah)

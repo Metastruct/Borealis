@@ -95,6 +95,7 @@ local EFFECT_GROUPS = {
 	} },
 	{ "ADVANCED", {
 		{ "borealis_skybox3d", "3D skybox depth", "Extend fog and weather to distant scenery" },
+		{ "borealis_secondary_views", "Scopes and mirrors", "Draw effects inside scopes and mirrors" },
 		{ "borealis_ssao", "Ambient occlusion", "Shade corners and the ground under objects", children = {
 			{ "borealis_ssao_halfres", "Half res", "Trade shading sharpness for speed" },
 			{ "borealis_ssao_strength", "Occlusion", "Set shading darkness", slider = { 0, 1, 2 } },

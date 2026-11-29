@@ -94,6 +94,7 @@ local function hookGamemode()
 end
 
 local function fallback()
+	if render.GetRenderTarget() then return end
 	hookGamemode()
 	if not graded then draw() end
 	graded = false

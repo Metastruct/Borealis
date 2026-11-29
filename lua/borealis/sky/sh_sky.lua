@@ -346,12 +346,7 @@ function procsky.GetLut()
 	return active and lut or nil
 end
 
-local function viewRays()
-	local ang = EyeAngles()
-	local halfW, halfH = shaderpack.ViewTan()
-
-	return ang:Forward(), ang:Right(), halfW, halfH
-end
+local viewRays = shaderpack.ScreenQuadRays
 
 local cirrusConstants = Matrix()
 

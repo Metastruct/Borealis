@@ -608,7 +608,7 @@ local function think()
 end
 
 local function draw(bDepth, _, b3DSky)
-	if bDepth or b3DSky or render.GetRenderTarget() then return end
+	if bDepth or b3DSky or not shaderpack.ViewAllowed() then return end
 	if drain <= DRAIN_MIN or not MAT then return end
 
 	local eye = EyePos()
@@ -625,7 +625,7 @@ local function draw(bDepth, _, b3DSky)
 	setConstant(MAT, "$c2", packColor(fr * COLOR_BODY, fg * COLOR_BODY, fb * COLOR_BODY),
 		packColor(math.max(fr * COLOR_HEAD, COLOR_HEAD_FLOOR), math.max(fg * COLOR_HEAD, COLOR_HEAD_FLOOR), math.max(fb * COLOR_HEAD, COLOR_HEAD_FLOOR)))
 
-	local vs = render.GetViewSetup()
+	local vs = render.GetViewSetup(true)
 	local strength = SLANT * wind.Strength()
 	local r = rows[1]
 	r[1], r[2], r[3] = 2 * math.tan(math.rad(vs.fov) * 0.5) / vs.width, -wind.X * strength, -wind.Y * strength

@@ -280,6 +280,80 @@ function shaderpack.UsableRT(t, w, h)
 	return t:Width() > 64
 end
 
+local sizedTargets = {}
+
+function shaderpack.SizedRT(name, w, h, sizeMode, depth, flags, format)
+	local byName = sizedTargets[name]
+	if not byName then
+		byName = {}
+		sizedTargets[name] = byName
+	end
+
+	local key = w * 65536 + h
+	local rt = byName[key]
+	if rt then return rt end
+
+	rt = GetRenderTargetEx(name .. "_" .. w .. "x" .. h, w, h, sizeMode, depth, flags, 0, format)
+	if not shaderpack.UsableRT(rt, w, h) then return nil end
+	byName[key] = rt
+
+	return rt
+end
+
+local SECONDARY_VIEWS = CreateClientConVar("borealis_secondary_views", "1", true, false, "draw the effects in scopes, mirrors and other views that addons render into a texture")
+local ENGINE_TARGETS = { _rt_waterreflection = true, _rt_waterrefraction = true, _rt_camera = true }
+local secondaryFrame, secondaryName = -1, nil
+
+function shaderpack.ViewAllowed()
+	local rt = render.GetRenderTarget()
+	if rt == nil then return true end
+	if not SECONDARY_VIEWS:GetBool() then return false end
+
+	local name = rt:GetName()
+	if ENGINE_TARGETS[name] then return false end
+
+	local frame = FrameNumber()
+	if frame == secondaryFrame then return name == secondaryName end
+
+	local vs = render.GetViewSetup(true)
+	if vs.x < 0 or vs.y < 0 or vs.x + vs.width > rt:Width() or vs.y + vs.height > rt:Height() then return false end
+	secondaryFrame, secondaryName = frame, name
+
+	return true
+end
+
+function shaderpack.ViewKey()
+	return FrameNumber() * 2 + (render.GetRenderTarget() and 1 or 0)
+end
+
+function shaderpack.ViewRect()
+	if render.GetRenderTarget() == nil then return 0, 0, ScrW(), ScrH() end
+
+	local vs = render.GetViewSetup(true)
+
+	return vs.x, vs.y, vs.width, vs.height
+end
+
+function shaderpack.ViewSize()
+	local _, _, w, h = shaderpack.ViewRect()
+
+	return w, h
+end
+
+function shaderpack.TargetSize()
+	local rt = render.GetRenderTarget()
+	if rt == nil then return ScrW(), ScrH() end
+
+	return rt:Width(), rt:Height()
+end
+
+function shaderpack.ViewFillsTarget()
+	local x, y, w, h = shaderpack.ViewRect()
+	local tw, th = shaderpack.TargetSize()
+
+	return x == 0 and y == 0 and w == tw and h == th
+end
+
 function shaderpack.PackColor(r, g, b)
 	return math.floor(math.Clamp(r, 0, 1) * 255) * 65536 + math.floor(math.Clamp(g, 0, 1) * 255) * 256 + math.floor(math.Clamp(b, 0, 1) * 255)
 end
@@ -316,10 +390,27 @@ function shaderpack.ToneMapScale()
 end
 
 function shaderpack.ViewTan()
-	local vs = render.GetViewSetup()
+	local vs = render.GetViewSetup(true)
 	local halfW = math.tan(math.rad(vs.fov) * 0.5)
 
 	return halfW, halfW / vs.aspect, vs
+end
+
+function shaderpack.ScreenQuadRays()
+	local ang = EyeAngles()
+	local fwd, right = ang:Forward(), ang:Right()
+	local halfW, halfH = shaderpack.ViewTan()
+	local x, y, w, h = shaderpack.ViewRect()
+	local tw, th = shaderpack.TargetSize()
+	if x ~= 0 or w ~= tw then
+		fwd:Add(right * (halfW * (tw - 2 * x - w) / w))
+		halfW = halfW * tw / w
+	end
+	if y ~= 0 or h ~= th then
+		halfH = halfH * th / h
+	end
+
+	return fwd, right, halfW, halfH
 end
 
 local KEYS = {}

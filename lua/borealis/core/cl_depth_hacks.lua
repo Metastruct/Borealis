@@ -9,6 +9,7 @@ local ALPHATEST = 256
 local NOCULL = 8192
 local DECAL = 65536
 local VERTEXALPHA = 32
+local NO_DRAW_FLAG = 4
 local CUTOUT_MAX_BETWEEN = 0.25
 local CUTOUT_MIN_HOLES = 0.05
 local ALPHA_SAMPLES = 128
@@ -398,9 +399,24 @@ local entityMeta = FindMetaTable("Entity")
 local innerDrawModel = entityMeta.DrawModel
 local modelDepthMats = {}
 
+local hiddenInfo = {}
+
+local function isHidden(name)
+	local known = hiddenInfo[name]
+	if known == nil then
+		local mat = Material(name)
+		known = not mat:IsError() and bit.band(mat:GetInt("$flags") or 0, NO_DRAW_FLAG) ~= 0
+		hiddenInfo[name] = known
+	end
+
+	return known
+end
+
 local function depthOf(name)
 	local depthMat = classify(name)
-	return depthMat == SEE and NO_DRAW or depthMat or DEPTH_SOLID
+	if depthMat == SEE or isHidden(name) then return NO_DRAW end
+
+	return depthMat or DEPTH_SOLID
 end
 
 local function buildDepthMats(ent, model, override)
@@ -1207,7 +1223,15 @@ local function entered(ent, transmit)
 	end
 end
 
+local function hideSecondaryViewModel(_, _, _, flags)
+	if not flags or bit.band(flags, STUDIO_SSAODEPTHTEXTURE) == 0 then return end
+
+	local view, player = render.GetViewSetup(true), render.GetViewSetup()
+	if view.width ~= player.width or view.height ~= player.height or view.fov ~= player.fov or view.origin ~= player.origin or view.angles ~= player.angles then return true end
+end
+
 local function stop()
+	hook.Remove("PreDrawViewModel", "borealis_opacity_viewmodel")
 	hook.Remove("Think", "borealis_opacity")
 	hook.Remove("NotifyShouldTransmit", "borealis_opacity")
 	hook.Remove("NetworkEntityCreated", "borealis_opacity")
@@ -1297,6 +1321,7 @@ local function start()
 	hook.Add("Think", "borealis_opacity", step)
 	hook.Add("NotifyShouldTransmit", "borealis_opacity", entered)
 	hook.Add("NetworkEntityCreated", "borealis_opacity", update)
+	hook.Add("PreDrawViewModel", "borealis_opacity_viewmodel", hideSecondaryViewModel)
 	shaderpack.AfterWorld("borealis_opacity_world", scanWorld)
 end
 

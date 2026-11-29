@@ -554,9 +554,8 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	if not anyDrawable then return false end
 
 	if not eyeUnderwater then depthslices.Capture() end
-	render.UpdateScreenEffectTexture()
-	SURF_MAT:SetTexture("$basetexture", render.GetScreenEffectTexture())
-	SURF_MAT:SetTexture("$texture1", render.GetResolvedFullFrameDepth())
+	SURF_MAT:SetTexture("$basetexture", depthslices.Frame())
+	SURF_MAT:SetTexture("$texture1", depthslices.Depth())
 	SURF_MAT:SetFloat("$c0_x", CurTime() % 3600)
 	setConstant(SURF_MAT, "$c1", eyePos.x, eyePos.y, eyePos.z)
 
@@ -639,15 +638,18 @@ local SUN_FAR = 0.97
 local usableRT = shaderpack.UsableRT
 
 local function targetsReady()
-	return usableRT(render.GetScreenEffectTexture()) and usableRT(render.GetResolvedFullFrameDepth())
+	return usableRT(render.GetScreenEffectTexture()) and usableRT(depthslices.Depth())
 end
 
-local skyTarget
+local skyTargets = {}
 local function renderSkyTarget()
-	local w, h = ScrW(), ScrH()
-	if not usableRT(skyTarget, w, h) then
+	local w, h = shaderpack.ViewSize()
+	local key = w * 65536 + h
+	local skyTarget = skyTargets[key]
+	if not skyTarget then
 		skyTarget = GetRenderTarget("borealis_water_sky_" .. w .. "x" .. h, w, h)
 		if not usableRT(skyTarget, w, h) then return end
+		skyTargets[key] = skyTarget
 	end
 
 	render.PushRenderTarget(skyTarget)
@@ -668,7 +670,7 @@ local function fillSky(eyePos)
 	if not sky then return end
 
 	SKY_MAT:SetTexture("$basetexture", sky)
-	local far = (render.GetViewSetup().zfar or 30000) * SKY_FILL_FAR
+	local far = (render.GetViewSetup(true).zfar or 30000) * SKY_FILL_FAR
 	render.OverrideDepthEnable(true, true)
 	drawScreenQuad(SKY_MAT, eyePos, far)
 	render.OverrideDepthEnable(false, false)
@@ -704,7 +706,7 @@ end
 local function drawOpaque(bDepth, bSkybox, bSkybox3D)
 	if not SURF_MAT then return end
 	if bDepth or bSkybox3D then return end
-	if render.GetRenderTarget() ~= nil then return end
+	if not shaderpack.ViewAllowed() then return end
 	if not targetsReady() then return end
 
 	updateEntityBodies()
@@ -742,7 +744,7 @@ local waterlinePos = Vector()
 local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 	if not UNDER_MAT then return end
 	if bDepth or bSkybox3D or bSkybox then return end
-	if render.GetRenderTarget() ~= nil then return end
+	if not shaderpack.ViewAllowed() then return end
 	if not targetsReady() then return end
 
 	local eyePos = EyePos()
@@ -772,9 +774,8 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 
 	depthslices.Invalidate()
 	depthslices.Capture()
-	render.UpdateScreenEffectTexture()
-	UNDER_MAT:SetTexture("$basetexture", render.GetScreenEffectTexture())
-	UNDER_MAT:SetTexture("$texture1", render.GetResolvedFullFrameDepth())
+	UNDER_MAT:SetTexture("$basetexture", depthslices.Frame())
+	UNDER_MAT:SetTexture("$texture1", depthslices.Depth())
 
 	local fwd = EyeAngles():Forward()
 	UNDER_MAT:SetTexture("$texture2", body and body.normalmap or "dev/water_normal")
@@ -798,7 +799,7 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 	setConstant(SUN_MAT, "$c1", sun.x, sun.y, sun.z, CurTime() % 3600)
 	setConstant(SUN_MAT, "$c2", body and body.murk or 1, sunlit)
 	render.OverrideDepthEnable(true, true)
-	drawScreenQuad(SUN_MAT, eyePos, (render.GetViewSetup().zfar or 30000) * SUN_FAR)
+	drawScreenQuad(SUN_MAT, eyePos, (render.GetViewSetup(true).zfar or 30000) * SUN_FAR)
 	render.OverrideDepthEnable(false, false)
 end
 

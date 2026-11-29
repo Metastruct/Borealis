@@ -299,23 +299,17 @@ local function bakeLight()
 end
 
 local ALPHA_CLEAR, ALPHA_OPAQUE = Color(0, 0, 0, 0), Color(255, 255, 255, 255)
-local sky3dFrame = -1
+local sky3dKey = -1
 
 local function sky3dMaskReady()
-	local w, h = ScrW(), ScrH()
-	if shaderpack.UsableRT(sky3dMask, w, h) then return true end
+	local w, h = shaderpack.ViewSize()
+	sky3dMask = shaderpack.SizedRT("borealis_vclouds_sky3d", w, h, RT_SIZE_NO_CHANGE, MATERIAL_RT_DEPTH_NONE, RT_CLAMP, IMAGE_FORMAT_RGBA8888)
 
-	local rt = GetRenderTargetEx("borealis_vclouds_sky3d_" .. w .. "x" .. h, w, h, RT_SIZE_NO_CHANGE, MATERIAL_RT_DEPTH_NONE, RT_CLAMP, 0, IMAGE_FORMAT_RGBA8888)
-	if not shaderpack.UsableRT(rt, w, h) then return false end
-
-	sky3dMask = rt
-	MAT:SetTexture("$texture5", rt)
-
-	return true
+	return sky3dMask ~= nil
 end
 
 local function captureSky3D(bDepth, _, b3DSky)
-	if bDepth or not b3DSky or render.GetRenderTarget() then return end
+	if bDepth or not b3DSky or not shaderpack.ViewAllowed() then return end
 	if not MAT and not build() then return end
 	if not sky3dMaskReady() then return end
 
@@ -334,7 +328,7 @@ local function captureSky3D(bDepth, _, b3DSky)
 	render.DrawQuadEasy(eye + fwd * near, -fwd, halfW * near * SKY3D_OVERSIZE, halfH * near * SKY3D_OVERSIZE, ALPHA_CLEAR, 0)
 	cam.IgnoreZ(false)
 	render.DrawQuadEasy(eye + fwd * far, -fwd, halfW * far * SKY3D_OVERSIZE, halfH * far * SKY3D_OVERSIZE, ALPHA_OPAQUE, 0)
-	render.CopyRenderTargetToTexture(sky3dMask)
+	depthslices.CopyView(sky3dMask)
 
 	cam.IgnoreZ(true)
 	render.DrawQuadEasy(eye + fwd * near, -fwd, halfW * near * SKY3D_OVERSIZE, halfH * near * SKY3D_OVERSIZE, ALPHA_OPAQUE, 0)
@@ -344,13 +338,15 @@ local function captureSky3D(bDepth, _, b3DSky)
 	render.OverrideBlend(false)
 	render.OverrideAlphaWriteEnable(false, false)
 	render.OverrideColorWriteEnable(false, false)
-	sky3dFrame = FrameNumber()
+	sky3dKey = shaderpack.ViewKey()
 end
 
 local function draw()
 	if not MAT and not build() then return end
 
-	cloudConstants:SetField(2, 1, sky3dFrame == FrameNumber() and 1 or 0)
+	local sky3d = sky3dKey == shaderpack.ViewKey()
+	if sky3d then MAT:SetTexture("$texture5", sky3dMask) end
+	cloudConstants:SetField(2, 1, sky3d and 1 or 0)
 	cloudConstants:SetField(2, 2, densityGain())
 	cloudConstants:SetField(2, 3, shaderpack.Overcast())
 	MAT:SetMatrix("$viewprojmat", cloudConstants)

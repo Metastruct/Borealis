@@ -369,7 +369,7 @@ end
 
 function Layer:draw(sky3d)
 	local grid = self.grid
-	if grid.paused or not grid.ready or sky3d or render.GetRenderTarget() then return end
+	if grid.paused or not grid.ready or sky3d or not shaderpack.ViewAllowed() then return end
 	local MAT, DEPTH_MAT = self.mat, self.depthMat
 	local v = chunks.View()
 	local eye, fwd, amb = v.eye, v.fwd, v.amb

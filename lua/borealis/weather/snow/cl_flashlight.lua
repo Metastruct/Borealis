@@ -22,15 +22,8 @@ local function noteFlashlight()
 end
 
 local function ensureRT()
-	local w, h = ScrW(), ScrH()
-	if not shaderpack.UsableRT(rt, w, h) then
-		rt = GetRenderTargetEx("borealis_snow_flashlight_" .. w .. "x" .. h, w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, 0, IMAGE_FORMAT_RGBA16161616F)
-		if not shaderpack.UsableRT(rt, w, h) then
-			rt = nil
-
-			return
-		end
-	end
+	local w, h = shaderpack.TargetSize()
+	rt = shaderpack.SizedRT("borealis_snow_flashlight", w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, IMAGE_FORMAT_RGBA16161616F)
 
 	return rt
 end
@@ -50,7 +43,7 @@ function flashlight.Render(visible, nvis)
 	render.RenderFlashlights(noteFlashlight)
 	if not anyFlashlight or not ensureRT() then return NO_TEXTURE, 0, 0 end
 
-	render.PushRenderTarget(rt)
+	render.PushRenderTarget(rt, shaderpack.ViewRect())
 	render.Clear(0, 0, 0, 0, true, true)
 	render.OverrideColorWriteEnable(true, false)
 	render.OverrideDepthEnable(true, true)

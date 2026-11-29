@@ -207,7 +207,7 @@ local function drawRange(mat, first, last, wallTex)
 end
 
 local function draw(depth, _, sky3d)
-	if paused or not grid.ready or depth or sky3d or render.GetRenderTarget() then return end
+	if paused or not grid.ready or depth or sky3d or not shaderpack.ViewAllowed() then return end
 
 	local amb = render.GetAmbientLightColor()
 	matchTodSnow(foliage.WorldLightScale(), amb)

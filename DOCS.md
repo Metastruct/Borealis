@@ -42,6 +42,11 @@ CI compiles every shader with [gm_shadercompat](https://github.com/Earu/gm_shade
 - `shaderpack.AfterWorld(id, fn)` runs `fn` after `InitPostEntity`. The shader GMA stays mounted over different sessions, so shaders would otherwise start before the map loads in.
 - `shaderpack.UsableRT` whether a render target is real:tm:.
 > During map load the engine creates a 32x32 error texture that makes `IsError()` false, and a material bound to it keeps that forever, not good.
+- `shaderpack.ViewAllowed()` gates every draw hook. The main view has no render target. Views that addons render into a texture (scopes, mirrors) are secondary: allowed while `borealis_secondary_views` is 1, one per frame, and only when the view lies inside its target (ARC9 draws a centred square into a full-screen target). Water reflection, refraction and `_rt_Camera` views are always skipped.
+- `shaderpack.ViewKey()`, `ViewSize()` and `SizedRT(name, w, h, ...)` key caches and size targets per view. In a secondary view use `render.GetViewSetup(true)`: without the argument it returns the player's main view.
+- `ViewRect()` is the view's x, y, w, h inside its target, `TargetSize()` the target's size. Targets sampled at the quad's clip position are `ViewSize()`. Targets sampled at `VPOS` (sky wall, snow flashlight) are `TargetSize()` and drawn with `render.PushRenderTarget(rt, shaderpack.ViewRect())`, because `VPOS` includes the view's offset.
+- Inside a view, `render.DrawScreenQuad` spans the whole target, not the viewport. Sky passes drawn with it take their rays from `shaderpack.ScreenQuadRays()`, which widens and shifts them so the part inside the viewport is right. A view that is off-centre vertically still gets a slightly tilted sky.
+- Post-process passes (grade, sharpening, sun shafts, sky tint) stay main-view only: the main frame already covers the scope lens or mirror.
 
 ### sh_depthslices
 
@@ -52,6 +57,9 @@ Shared depth for full-screen composites.
 > This is expensive, so make sure you need it before using it.
 - `AddEffect(name, order, draw, refog, needsDepth)`: order is a distance, lower draws first and is farther.
 - Effects must leave frame alpha alone, or the next effect reads their output as slice codes. Use `KeepAlpha` / `Composite`.
+- `Depth()` and `Frame()` return the textures a composite samples. In a secondary view the engine writes depth into the full-frame depth texture at the view's own position in its target, and `render.UpdateScreenEffectTexture` does not copy the view, so both return view-sized copies cropped to `ViewRect()` (`borealis_viewcopy_ps30`). `CopyView(target)` does the same crop for any copy of the current target.
+- Some addons render into targets without alpha (ARC9's `arc9_optic_main` is RGB888), which reads back as 255, the code fog and clouds skip. Each target name is tested once. Without alpha the slice capture and refog are skipped and the frame copy's alpha is set to 254, which means "engine depth only".
+- `NeedsDepthPass` takes the first non-nil return, so one addon returning `false` (FAS2 does) cancels the depth pass and leaves a stale depth texture. Every 5 seconds other addons' `NeedsDepthPass` hooks get wrapped so `false` becomes `nil`.
 - Refog: glow render modes draw after `PostDrawTranslucentRenderables`. In `PreDrawViewModels` the frame is recaptured, changed pixels are marked in the stencil with a depth marker (`borealis_depthmark_ps30`), and refog effects draw again over them. Most of its cost is the second slice capture.
 
 ### sh_cover
@@ -72,7 +80,8 @@ BSP parser shared by borealis and tod, `require("bspdata")` then the `bspdata` g
 Detection of things that are drawing into the translucent pass even though they are opaque or mostly opaque.
 
 - See-through materials (wireframe, additive, translucent) get render mode 4 so they stop writing a fake depth over the sky.
-- Depth plans for entities that break the depth pass: `GetRenderMesh` entities, PAC3's `RenderOverride` (wrapped), prop2mesh, `render.MaterialOverride` leaks.
+- Depth plans for entities that break the depth pass: `GetRenderMesh` entities, PAC3's `RenderOverride` (wrapped), prop2mesh, `render.MaterialOverride` leaks. Submaterials with `$no_draw` stay out of the plan: mg_base sights carry an invisible `stencil_outline` mesh that otherwise wrote solid depth over the sight window.
+- The engine draws the viewmodel into the depth pass even for `render.RenderView` calls with `drawviewmodel = false`, so a scope view had its own scope tube in depth. The viewmodel is skipped in the depth pass of any view other than the player's. The main view keeps it because Bokeh DOF reads it afterwards.
 - Alpha-tested brush entities get a proxy followed by a state-reset quad, since they corrupt later draws without a base texture. (fixed in https://github.com/Facepunch/garrysmod-issues/issues/7095, should probably remove next gmod update).
 - WireGPU and lua screens get depth.
 - World and model materials flagged `$translucent` that are really cutouts are switched to alpha test by measuring texture alpha, cached in `data/shaderpack/opacity`.
@@ -108,6 +117,7 @@ Shared lifecycle for world-grid effects: request within a radius, build queue (n
 - Trail channels keep prints and refill: once a second they are decremented with a reverse-subtract blend, never resampled, so prints cannot drift. Surface colours are sRGB-decoded before blending, so the decrement is picked through `ToLinear`. Stationary entities are restamped once a second.
 - Live channels hold where things are now. Each tracked entity keeps its stamp until it moves or goes away, then its old rect is cleared in the live channels (reverse subtract then MAX with 0, which leaves the others alone) and every live entity overlapping it is restamped in the same frame. `OnEntityCreated` forces a new entity search, so new props count on their first frame instead of within 0.25 s.
 - Prints only exist inside the window and only for entities in your PVS. `ents.FindInBox` does not return clientside models, so they are never stamped.
+- The local player is stamped in first person by returning true from `ShouldDrawLocalPlayer` during the capture. The engine caches that answer until the next draw of the player, so `LocalPlayer():ShouldDrawLocalPlayer()` would read true for the rest of `PreRender` (ARC9 then skips its scope). After the capture the player is drawn once more, inside `cam.Start3D`, which draws nothing in first person and resets the cache. `cl_wakes` does the same.
 
 ### cl_skywall
 

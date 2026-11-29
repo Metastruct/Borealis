@@ -199,15 +199,10 @@ local function startShader()
 		end
 	end
 
-	local function viewRays()
-		local ang = EyeAngles()
-		local halfW, halfH = shaderpack.ViewTan()
-
-		return ang:Forward(), ang:Right(), halfW, halfH
-	end
+	local viewRays = shaderpack.ScreenQuadRays
 
 	local function drawClouds()
-		local ep = render.GetViewSetup().origin
+		local ep = render.GetViewSetup(true).origin
 		local frame = FrameNumber()
 		if frame ~= eyeFrame then
 			eyeFrame = frame

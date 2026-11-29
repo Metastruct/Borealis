@@ -8,7 +8,7 @@ local RT_FLAGS = 1 + 4 + 8
 local NO_TEXTURE = "vgui/black"
 local IDENTITY = Matrix()
 
-local meshes, mat, rt, renderedFrame
+local meshes, mat, rt, renderedKey
 local invW, invH = 0, 0
 
 local function destroy()
@@ -53,11 +53,9 @@ local function build()
 end
 
 local function ensureRT()
-	local w, h = ScrW(), ScrH()
-	if not shaderpack.UsableRT(rt, w, h) then
-		rt = GetRenderTargetEx("borealis_skywall_" .. w .. "x" .. h, w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, 0, IMAGE_FORMAT_RGBA16161616F)
-		if not shaderpack.UsableRT(rt, w, h) then return end
-	end
+	local w, h = shaderpack.TargetSize()
+	rt = shaderpack.SizedRT("borealis_skywall", w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, IMAGE_FORMAT_RGBA16161616F)
+	if not rt then return end
 
 	invW, invH = 1 / w, 1 / h
 
@@ -66,10 +64,10 @@ end
 
 function skywall.Texture()
 	if not meshes or #meshes == 0 then return NO_TEXTURE end
-	if renderedFrame == FrameNumber() then return rt end
-	if render.GetRenderTarget() ~= nil or not ensureRT() then return NO_TEXTURE end
+	if renderedKey == shaderpack.ViewKey() then return rt end
+	if not shaderpack.ViewAllowed() or not ensureRT() then return NO_TEXTURE end
 
-	render.PushRenderTarget(rt)
+	render.PushRenderTarget(rt, shaderpack.ViewRect())
 	render.Clear(0, 0, 0, 0, true, true)
 	render.SetMaterial(mat)
 	render.OverrideDepthEnable(true, true)
@@ -80,7 +78,7 @@ function skywall.Texture()
 	cam.PopModelMatrix()
 	render.OverrideDepthEnable(false, false)
 	render.PopRenderTarget()
-	renderedFrame = FrameNumber()
+	renderedKey = shaderpack.ViewKey()
 
 	return rt
 end

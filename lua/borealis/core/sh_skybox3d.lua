@@ -222,12 +222,10 @@ local function drawMeshes()
 end
 
 local function ensureTargets()
-	local w, h = ScrW(), ScrH()
-	if not shaderpack.UsableRT(skyRT, w, h) then
-		skyRT = GetRenderTargetEx("borealis_skybox3d_depth_" .. w .. "x" .. h, w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, 0, IMAGE_FORMAT_RGBA16161616F)
-		copyRT = GetRenderTargetEx("borealis_skybox3d_copy_" .. w .. "x" .. h, w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_NONE, RT_FLAGS, 0, R32F)
-		if not shaderpack.UsableRT(skyRT, w, h) or not shaderpack.UsableRT(copyRT, w, h) then return false end
-	end
+	local w, h = shaderpack.ViewSize()
+	skyRT = shaderpack.SizedRT("borealis_skybox3d_depth", w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, IMAGE_FORMAT_RGBA16161616F)
+	copyRT = shaderpack.SizedRT("borealis_skybox3d_copy", w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_NONE, RT_FLAGS, R32F)
+	if not skyRT or not copyRT then return false end
 
 	return true, w, h
 end
@@ -247,7 +245,10 @@ local function writeDepthTexture(eye)
 	local ok, w, h = ensureTargets()
 	if not ok then return end
 
-	local vs = render.GetViewSetup()
+	local depth = depthslices.Depth()
+	if not depth then return end
+
+	local vs = render.GetViewSetup(true)
 	depthView.w, depthView.h = w, h
 	depthView.origin, depthView.angles = vs.origin, vs.angles
 	depthView.fov, depthView.aspect = vs.fov, vs.aspect
@@ -263,7 +264,7 @@ local function writeDepthTexture(eye)
 	cam.End3D()
 	render.PopRenderTarget()
 
-	render.PushRenderTarget(render.GetResolvedFullFrameDepth())
+	render.PushRenderTarget(depth)
 	render.CopyRenderTargetToTexture(copyRT)
 	compositeMat:SetTexture("$basetexture", copyRT)
 	compositeMat:SetTexture("$texture1", skyRT)
@@ -310,7 +311,7 @@ local function writeHardwareDepth(eye)
 end
 
 local function draw(bDepth, bSkybox, b3DSky)
-	if bDepth or b3DSky or render.GetRenderTarget() ~= nil then return end
+	if bDepth or b3DSky or not shaderpack.ViewAllowed() then return end
 	local eye = EyePos()
 	if not skybox3d.Visible(eye) then return end
 

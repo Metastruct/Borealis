@@ -429,7 +429,7 @@ local function drawDrops(eye, time, level)
 	if #dropChunks == 0 or not fieldZ then return end
 
 	local pairsCount = math.floor(DROP_PAIRS * level / DENSITY_STEPS)
-	local vs = render.GetViewSetup()
+	local vs = render.GetViewSetup(true)
 	local ang = EyeAngles()
 	local fwd, right, up = ang:Forward(), ang:Right(), ang:Up()
 	local pixel = 2 * math.tan(math.rad(vs.fov) * 0.5) / vs.width
@@ -485,7 +485,7 @@ local function drawSnow(eye, amount)
 	setConstant(SNOW_MAT, "$c2", fill.x, fill.y, fill.z, fogEnd)
 	setConstant(SNOW_MAT, "$c3", toLinear(fr) * tonemap, toLinear(fg) * tonemap, toLinear(fb) * tonemap)
 
-	local vs = render.GetViewSetup()
+	local vs = render.GetViewSetup(true)
 	local ang = EyeAngles()
 	local fwd, right, up = ang:Forward(), ang:Right(), ang:Up()
 	local rows = snowRows
@@ -546,7 +546,7 @@ local function drawWeather()
 end
 
 local function draw(bDepth, _, b3DSky)
-	if bDepth or b3DSky or submerged or render.GetRenderTarget() then return end
+	if bDepth or b3DSky or submerged or not shaderpack.ViewAllowed() then return end
 	local eye = EyePos()
 	dynamiclights.Update(eye)
 	dynamiclights.UpdateProjected(eye)

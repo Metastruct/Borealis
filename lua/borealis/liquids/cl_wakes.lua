@@ -445,6 +445,8 @@ local function drawFootprints()
 	render.SuppressEngineLighting(true)
 	render.OverrideBlend(true, BLEND_ONE, BLEND_ONE, BLENDFUNC_MAX, BLEND_ONE, BLEND_ONE, BLENDFUNC_MAX)
 	local clipping = render.EnableClipping(true)
+	local ply = LocalPlayer()
+	local firstPerson = not ply:ShouldDrawLocalPlayer()
 	capturing = true
 	for e, track in pairs(tracked) do
 		local splash = pending[e]
@@ -470,6 +472,11 @@ local function drawFootprints()
 		if splash.left <= 0 or not tracked[e] then pending[e] = nil end
 	end
 	capturing = false
+	if firstPerson then
+		cam.Start3D()
+		ply:DrawModel()
+		cam.End3D()
+	end
 	render.EnableClipping(clipping)
 	render.OverrideBlend(false)
 	render.SetColorModulation(1, 1, 1)

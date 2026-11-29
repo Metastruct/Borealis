@@ -169,10 +169,9 @@ local function start(PIXEL_SHADER, SKY_SHADER, MAP_SHADER)
 		local night = nightFactor() * shaderpack.ToneMapScale()
 		if night <= 0.001 then return end
 
-		local ang = EyeAngles()
-		local halfW, halfH = shaderpack.ViewTan()
+		local fwd, right, halfW, halfH = shaderpack.ScreenQuadRays()
 
-		return night, ang:Forward(), ang:Right(), halfW, halfH
+		return night, fwd, right, halfW, halfH
 	end
 
 	local function drawNightSky()

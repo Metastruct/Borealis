@@ -17,14 +17,14 @@ function chunks.Key(cx, cy)
 	return cx * 65536 + cy
 end
 
-local view = { frame = -1 }
+local view = { key = -1 }
 
 function chunks.View()
-	local eye, ang = EyePos(), EyeAngles()
-	if view.frame == FrameNumber() and view.eye == eye and view.ang == ang then return view end
+	local eye, ang, key = EyePos(), EyeAngles(), shaderpack.ViewKey()
+	if view.key == key and view.eye == eye and view.ang == ang then return view end
 
-	local vs = render.GetViewSetup()
-	view.frame, view.eye, view.ang = FrameNumber(), eye, ang
+	local vs = render.GetViewSetup(true)
+	view.key, view.eye, view.ang = key, eye, ang
 	view.fwd, view.right, view.up = EyeVector(), ang:Right(), ang:Up()
 	view.amb, view.tonemap = render.GetAmbientLightColor(), shaderpack.ToneMapScale()
 	view.tanH = math.tan(math.rad(vs.fov or 90) * 0.5)

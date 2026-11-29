@@ -388,10 +388,7 @@ if CLIENT then
 	end
 
 	hook.Add("PostDrawTranslucentRenderables", "borealis_ice_cheap", function(depth, skybox, skybox3d)
-		if depth or skybox or skybox3d then return end
-
-		local rt = render.GetRenderTarget()
-		if rt and rt:GetName():lower():find("_rt_water", 1, true) then return end
+		if depth or skybox or skybox3d or not shaderpack.ViewAllowed() then return end
 
 		local water = shaderpack.surfacewater
 		if water and water.active or not ice.Winter() then return end
