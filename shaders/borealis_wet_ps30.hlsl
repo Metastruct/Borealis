@@ -200,10 +200,8 @@ float spanGround(float3 p, float margin)
 	return saturate(ground);
 }
 
-float spanFloorAt(float2 col, float z)
+float spanFloor(float4 a, float4 b, float z)
 {
-	float4 a, b;
-	CoverSpansFetch(CoverSpans, col, a, b);
 	float4 diff = float4(a.y, a.w, b.y, b.w) - z;
 	float4 dist = abs(diff);
 	float4 pick = step(dist, min(min(dist.x, dist.y), min(dist.z, dist.w)));
@@ -211,27 +209,38 @@ float spanFloorAt(float2 col, float z)
 	return dot(diff, pick) / dot(pick, 1.0);
 }
 
-float spanGroundTight(float3 p, float3 n)
+float2 spanCover(float3 p, float3 n, float below)
 {
 	float2 g = (p.xy - COVER_SPANS_MIN) / COVER_SPANS_SIZE * COVER_SPANS_COLUMNS - 0.5;
 	float2 col = floor(g);
 	float2 f = g - col;
 	float z = (p.z - COVER_SPANS_MIN) / COVER_SPANS_SIZE;
-	float4 floors = COVER_SPANS_SIZE * float4(spanFloorAt(col, z), spanFloorAt(col + float2(1.0, 0.0), z), spanFloorAt(col + float2(0.0, 1.0), z), spanFloorAt(col + float2(1.0, 1.0), z));
+	float zBelow = z + below / COVER_SPANS_SIZE;
+	float4 a00, b00, a10, b10, a01, b01, a11, b11;
+	CoverSpansFetch(CoverSpans, col, a00, b00);
+	CoverSpansFetch(CoverSpans, col + float2(1.0, 0.0), a10, b10);
+	CoverSpansFetch(CoverSpans, col + float2(0.0, 1.0), a01, b01);
+	CoverSpansFetch(CoverSpans, col + float2(1.0, 1.0), a11, b11);
+	float open = lerp(lerp(CoverSpansInside(a00, b00, z, zBelow), CoverSpansInside(a10, b10, z, zBelow), f.x), lerp(CoverSpansInside(a01, b01, z, zBelow), CoverSpansInside(a11, b11, z, zBelow), f.x), f.y);
+
+	float4 floors = COVER_SPANS_SIZE * float4(spanFloor(a00, b00, z), spanFloor(a10, b10, z), spanFloor(a01, b01, z), spanFloor(a11, b11, z));
 	float spread = max(max(floors.x, floors.y), max(floors.z, floors.w)) - min(min(floors.x, floors.y), min(floors.z, floors.w));
 	float4 dist = abs(floors);
+	float ground;
 	[branch] if (spread > SPAN_GROUND_MARGIN)
 	{
-		return step(min(min(dist.x, dist.y), min(dist.z, dist.w)), SPAN_GROUND_MARGIN);
+		ground = step(min(min(dist.x, dist.y), min(dist.z, dist.w)), SPAN_GROUND_MARGIN);
+	}
+	else
+	{
+		float span = COVER_SPANS_SIZE / COVER_SPANS_COLUMNS;
+		float2 floorSlope = float2(lerp(floors.y - floors.x, floors.w - floors.z, f.y), lerp(floors.z - floors.x, floors.w - floors.y, f.x)) / span;
+		float2 surfaceSlope = -n.xy / max(n.z, 0.01);
+		float margin = SPAN_GROUND_TIGHT + min(spread, length(floorSlope - surfaceSlope) * span * 0.5);
+		ground = step(abs(lerp(lerp(floors.x, floors.y, f.x), lerp(floors.z, floors.w, f.x), f.y)), margin);
 	}
 
-	float span = COVER_SPANS_SIZE / COVER_SPANS_COLUMNS;
-	float ground = lerp(lerp(floors.x, floors.y, f.x), lerp(floors.z, floors.w, f.x), f.y);
-	float2 floorSlope = float2(lerp(floors.y - floors.x, floors.w - floors.z, f.y), lerp(floors.z - floors.x, floors.w - floors.y, f.x)) / span;
-	float2 surfaceSlope = -n.xy / max(n.z, 0.01);
-	float margin = SPAN_GROUND_TIGHT + min(spread, length(floorSlope - surfaceSlope) * span * 0.5);
-
-	return step(abs(ground), margin);
+	return float2(open, ground);
 }
 
 float4 exposure(float3 p, float3 n, float2 eyeCol)
@@ -251,6 +260,7 @@ float4 exposure(float3 p, float3 n, float2 eyeCol)
 	}
 
 	float gloss = far;
+	float ground = 1.0;
 	[branch] if (columnsLeft > 0.0)
 	{
 		float z = p.z + COVER_MARGIN + min(SLOPE_MARGIN * length(n.xy) / max(n.z, 0.01), SLOPE_MARGIN_MAX);
@@ -273,17 +283,21 @@ float4 exposure(float3 p, float3 n, float2 eyeCol)
 	else if (SPANS_ON > 0.5)
 	{
 		float margin = COVER_MARGIN + min(SLOPE_MARGIN * length(n.xy) / max(n.z, 0.01), SLOPE_MARGIN_MAX);
-		open = CoverSpansOpen(CoverSpans, p, margin);
+		[branch] if (SPAN_ONLY)
+		{
+			float2 spanned = spanCover(p, n, margin);
+			open = spanned.x;
+			ground = spanned.y;
+		}
+		else
+		{
+			open = CoverSpansOpen(CoverSpans, p, margin);
+		}
 	}
 
 	[branch] if (GROUND_ONLY > 0.0)
 	{
-		float ground;
-		[branch] if (SPAN_ONLY)
-		{
-			ground = spanGroundTight(p, n);
-		}
-		else
+		[branch] if (!SPAN_ONLY)
 		{
 			ground = spanGround(p, SPAN_GROUND_MARGIN);
 		}
