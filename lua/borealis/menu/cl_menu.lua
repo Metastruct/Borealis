@@ -196,11 +196,21 @@ local function px(v)
 	return math.floor(v * uiScale + 0.5)
 end
 
+local FONT_FILES = {
+	["Nine Circles"] = "ninecircles.ttf",
+	["VT323"] = "vt323.ttf",
+	["Audiowide"] = "audiowide.ttf",
+}
+
+local function fontFace(family)
+	return system.IsLinux() and FONT_FILES[family] or family
+end
+
 local function buildTitle(length)
 	FONT.title = "borealis_menu_title"
 
 	local size = math.max(10, math.floor(length / TITLE_WIDTH_PER_SIZE))
-	surface.CreateFont(FONT.title, { font = "Nine Circles", size = size, weight = 400, antialias = true, extended = true })
+	surface.CreateFont(FONT.title, { font = fontFace("Nine Circles"), size = size, weight = 400, antialias = true, extended = true })
 end
 
 local function buildFonts()
@@ -210,7 +220,7 @@ local function buildFonts()
 		local name = "borealis_menu_" .. key
 		local height = math.max(10, math.floor(size * uiScale))
 		FONT[key], H[key] = name, height
-		surface.CreateFont(name, { font = face, size = height, weight = 400, antialias = true, extended = true })
+		surface.CreateFont(name, { font = fontFace(face), size = height, weight = 400, antialias = true, extended = true })
 	end
 
 	buildTitle(px(WINDOW_H))
