@@ -29,7 +29,7 @@ local GLOSS = {
 	[MAT_GRATE] = 0.6,
 }
 
-local SPAN_VERSION = 5
+local SPAN_VERSION = 6
 local SPAN_MIN, SPAN_SIZE = Z_MIN, Z_RANGE
 local SPAN_COLUMNS = 1024
 local SPAN_COLUMN = SPAN_SIZE / SPAN_COLUMNS
@@ -88,21 +88,22 @@ end
 
 local spanTrace = { mask = MASK_SOLID_BRUSHONLY, start = Vector(), endpos = Vector() }
 
-local function openBottom(wx, wy, top, bottom)
+local function openBottom(wx, wy, top, bottom, traceLine)
+	traceLine = traceLine or util.TraceLine
 	local from = top - SPAN_TRACE_INSET
 	if from <= bottom then return bottom end
 
 	spanTrace.start:SetUnpacked(wx, wy, from)
 	spanTrace.endpos:SetUnpacked(wx, wy, bottom)
-	local tr = util.TraceLine(spanTrace)
+	local tr = traceLine(spanTrace)
 	if tr.StartSolid then
 		local exit = from - tr.FractionLeftSolid * (from - bottom) - 1
 		spanTrace.start:SetUnpacked(wx, wy, exit)
 		spanTrace.endpos:SetUnpacked(wx, wy, from)
-		if not util.TraceLine(spanTrace).HitSky then return end
+		if not traceLine(spanTrace).HitSky then return end
 
 		spanTrace.endpos:SetUnpacked(wx, wy, bottom)
-		tr = util.TraceLine(spanTrace)
+		tr = traceLine(spanTrace)
 	end
 
 	return tr.Hit and math.max(tr.HitPos.z, bottom) or bottom
@@ -151,6 +152,15 @@ local function openColumnBytes(list, count, bytes, x)
 	writeSpan(bytes, x, 0, 65535, 0)
 	for s = 1, SPAN_SLOTS - 1 do
 		writeSpan(bytes, x, s, 0, 65535)
+	end
+end
+
+local function skyboxColumnBytes(list, count, bytes, x, wx, wy)
+	openColumnBytes(list, count, bytes, x)
+
+	local bottom = openBottom(wx, wy, SPAN_MIN + SPAN_SIZE, SPAN_MIN, bspdata.TraceLine)
+	if bottom and bottom > SPAN_MIN then
+		writeSpan(bytes, x, 0, 65535, heightValue(bottom))
 	end
 end
 
@@ -328,7 +338,7 @@ function cover.BakeSpans()
 					local column = tileX * SPAN_TILE + i
 					local wx = SPAN_MIN + (column + 0.5) * SPAN_COLUMN
 					if beyondWorld(wx, wy) then
-						openColumnBytes(hits[idx], counts[idx], bytes, column)
+						skyboxColumnBytes(hits[idx], counts[idx], bytes, column, wx, wy)
 					else
 						columnBytes(hits[idx], counts[idx], bytes, column, wx, wy)
 					end
