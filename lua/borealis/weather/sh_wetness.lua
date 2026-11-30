@@ -352,6 +352,141 @@ local function exposed(p, nz)
 	return skyTrace.output.HitSky or not skyTrace.output.Hit
 end
 
+local function puddled(x, y, matType, upward)
+	local patch = noiseAt(patchNoise, x * PATCH_SCALE, y * PATCH_SCALE)
+	local threshold = puddleLevel(pool) + (1 - (cover.GLOSS[matType] or 1)) * ABSORB_LEVEL
+	local level = patch
+	if math.abs(patch - threshold) < PUDDLE_DETAIL then
+		level = level + (noiseAt(detailNoise, x * DETAIL_SCALE, y * DETAIL_SCALE) - 0.5) * PUDDLE_DETAIL
+	end
+
+	return smoothstep(threshold, threshold + PUDDLE_EDGE, level) * upward > 0.5, patch
+end
+
+local SPRAY_SCAN, SPRAY_SCAN_INTERVAL = 1024, 0.25
+local SPRAY_DROP, SPRAY_SIZE, SPRAY_HOLD, SPRAY_GLOSS = 24, 0.5, 0.3, 0.6
+local spray = { candidates = {}, tracks = {}, sounds = {}, nextScan = 0, corner = Vector(SPRAY_SCAN, SPRAY_SCAN, SPRAY_SCAN) }
+
+function spray.Filter(ent)
+	return ent ~= spray.entity and ent:GetParent() ~= spray.entity and not ent:IsPlayer()
+end
+
+local groundTrace = { mask = MASK_SOLID, start = Vector(), endpos = Vector(), output = {}, filter = spray.Filter }
+
+local function groundAt(x, y)
+	groundTrace.start:SetUnpacked(x, y, spray.top)
+	groundTrace.endpos:SetUnpacked(x, y, spray.bottom)
+	util.TraceLine(groundTrace)
+	local hit = groundTrace.output
+	if not hit.Hit or hit.StartSolid or (not hit.HitWorld and groundOnly() > 0.5) then return end
+
+	return hit
+end
+
+function spray.Surface(x, y)
+	local hit = groundAt(x, y)
+	if not hit or (cover.GLOSS[hit.MatType] or 1) < SPRAY_GLOSS then return end
+
+	local nz = hit.HitNormal.z
+	local upward = smoothstep(UP_MIN, UP_FULL, nz)
+	if upward <= 0 or not exposed(hit.HitPos, nz) or not puddled(x, y, hit.MatType, upward) then return end
+
+	spray.hit = true
+
+	return hit.HitPos.z
+end
+
+spray.wheelIds, spray.wheelChildren, spray.wheelPoints = {}, {}, {}
+
+function spray.Wheels(e)
+	local model = e:GetModel()
+	local ids = spray.wheelIds[model]
+	if not ids then
+		ids = {}
+		for _, att in ipairs(e:GetAttachments() or {}) do
+			if att.name:lower():sub(1, 5) == "wheel" then ids[#ids + 1] = att.id end
+		end
+		spray.wheelIds[model] = ids
+	end
+
+	local children = spray.wheelChildren[e]
+	if not children then
+		children = {}
+		for _, child in ipairs(e:GetChildren()) do
+			if IsValid(child) and child:GetClass():find("wheel", 1, true) then children[#children + 1] = child end
+		end
+		spray.wheelChildren[e] = children
+	end
+
+	local points = spray.wheelPoints
+	table.Empty(points)
+	for _, id in ipairs(ids) do
+		local att = e:GetAttachment(id)
+		if att then points[#points + 1] = att.Pos end
+	end
+	for _, child in ipairs(children) do
+		if IsValid(child) then points[#points + 1] = child:GetPos() end
+	end
+
+	return #points > 0 and points or nil
+end
+
+function spray.Stop()
+	table.Empty(spray.tracks)
+	table.Empty(spray.wheelChildren)
+	local wakes = shaderpack.wakes
+	if wakes and wakes.StopSkimSounds then wakes.StopSkimSounds(spray.sounds) end
+end
+
+function spray.Update()
+	local wakes = shaderpack.wakes
+	if not patchNoise or puddleLevel(pool) >= 1 or not (wakes and wakes.Skim) then
+		spray.Stop()
+
+		return
+	end
+
+	local now = RealTime()
+	local eye = EyePos()
+	if now >= spray.nextScan then
+		spray.nextScan = now + SPRAY_SCAN_INTERVAL
+		spray.candidates = ents.FindInBox(eye - spray.corner, eye + spray.corner)
+		table.Empty(spray.wheelChildren)
+	end
+
+	local tracks, seen = spray.tracks, {}
+	for _, e in ipairs(spray.candidates) do
+		if not wakes.Floats(e) or e:WaterLevel() > 0 then continue end
+
+		seen[e] = true
+		local track = tracks[e]
+		local pos = e:GetPos()
+		if track and track.pos == pos then
+			track.energy = nil
+			continue
+		end
+
+		local nextTrack = { pos = pos, time = now, wetUntil = track and track.wetUntil or 0 }
+		local dt = track and now - track.time or 0
+		if dt > 0 and math.Distance(pos.x, pos.y, track.pos.x, track.pos.y) > wakes.SkimMin * dt then
+			local mins, maxs = e:WorldSpaceAABB()
+			spray.top, spray.bottom, spray.entity, spray.hit = (mins.z + maxs.z) * 0.5, mins.z - SPRAY_DROP, e, false
+			if groundAt((mins.x + maxs.x) * 0.5, (mins.y + maxs.y) * 0.5) then
+				wakes.Skim(e, track, nextTrack, pos, now, mins.z, eye, spray.Surface, SPRAY_SIZE, spray.Wheels(e))
+				if spray.hit then nextTrack.wetUntil = now + SPRAY_HOLD end
+			end
+		end
+		if nextTrack.wetUntil < now then nextTrack.energy = nil end
+		tracks[e] = nextTrack
+	end
+
+	for e in pairs(tracks) do
+		if not seen[e] then tracks[e] = nil end
+	end
+
+	if wakes.SkimSounds then wakes.SkimSounds(eye, tracks, spray.sounds, SPRAY_SIZE) end
+end
+
 local function footstep(ply, pos, _, _, volume)
 	if not active or not patchNoise then return end
 	if ply:WaterLevel() > 0 then return end
@@ -367,16 +502,9 @@ local function footstep(ply, pos, _, _, volume)
 	local upward = smoothstep(UP_MIN, UP_FULL, nz)
 	if upward <= 0 or not exposed(hit.HitPos, nz) then return end
 
-	local x, y = hit.HitPos.x, hit.HitPos.y
-	local patch = noiseAt(patchNoise, x * PATCH_SCALE, y * PATCH_SCALE)
-	local threshold = puddleLevel(pool) + (1 - (cover.GLOSS[hit.MatType] or 1)) * ABSORB_LEVEL
-	local level = patch
-	if math.abs(patch - threshold) < PUDDLE_DETAIL then
-		level = level + (noiseAt(detailNoise, x * DETAIL_SCALE, y * DETAIL_SCALE) - 0.5) * PUDDLE_DETAIL
-	end
-
+	local puddle, patch = puddled(hit.HitPos.x, hit.HitPos.y, hit.MatType, upward)
 	local gain
-	if smoothstep(threshold, threshold + PUDDLE_EDGE, level) * upward > 0.5 then
+	if puddle then
 		gain = PUDDLE_VOLUME
 	else
 		local damp = wet * upward * Lerp(smoothstep(0.3, 0.7, patch), 1 - PATCH_DRY, 1)
@@ -391,6 +519,8 @@ end
 local function stop()
 	shaderpack.footsteps.Remove("borealis_wetness")
 	hook.Remove("Think", "borealis_wetness")
+	hook.Remove("Think", "borealis_wetness_spray")
+	spray.Stop()
 	hook.Remove("PreRender", "borealis_wetness")
 	depthslices.RemoveEffect("borealis_wetness")
 	active = false
@@ -410,6 +540,13 @@ local function start()
 	MAT = nil
 	freeze()
 	hook.Add("Think", "borealis_wetness", think)
+	hook.Add("Think", "borealis_wetness_spray", function()
+		if active then
+			spray.Update()
+		else
+			spray.Stop()
+		end
+	end)
 	hook.Add("PreRender", "borealis_wetness", prepare)
 	if patchNoise == nil then loadNoise() end
 	shaderpack.footsteps.Add("borealis_wetness", footstep)

@@ -36,6 +36,7 @@ local SPRAY_ALBEDO = 0.45
 local SPRAY_NEUTRAL = 0.6
 local SPRAY_AMBIENT_FILL = 0.5
 local SPRAY_UP = Vector(0, 0, 1)
+local SPRAY_CENTRELINE = 8
 
 local CONFIG = {
 	speed = 0.4,
@@ -215,7 +216,7 @@ local function hullPoint(e, cx, cy, sx, sy, across, z)
 	return hullRes.HitPos.x, hullRes.HitPos.y
 end
 
-local function skim(e, track, nextTrack, pos, now, z)
+local function skim(e, track, nextTrack, pos, now, z, eye, surface, size, points)
 	local dt = now - track.time
 	if dt <= 0 then return end
 
@@ -232,7 +233,7 @@ local function skim(e, track, nextTrack, pos, now, z)
 	local due = (track.due or 0) + CONFIG.skimRate * energy * scale * dt
 	local count = math.floor(due)
 	nextTrack.due = due - count
-	if count == 0 or pos:DistToSqr(viewEye) > SPRAY_RANGE * SPRAY_RANGE then return end
+	if count == 0 or pos:DistToSqr(eye) > SPRAY_RANGE * SPRAY_RANGE then return end
 
 	local origin = sprayEmitter(centre.x, centre.y, z)
 	if not origin then return end
@@ -241,17 +242,38 @@ local function skim(e, track, nextTrack, pos, now, z)
 	local carry = CONFIG.skimCarry
 	hullTrace.filter = e
 	for _ = 1, math.min(count, SPRAY_MAX_PER_FRAME) do
-		local side = math.random() < 0.5 and -1 or 1
-		local sx, sy = dy * side, -dx * side
-		local at = along * (math.sqrt(math.random()) * 1.1 - 0.2)
-		local hx, hy = hullPoint(e, centre.x + dx * at, centre.y + dy * at, sx, sy, across, z)
-		if not hx then continue end
+		local side, hx, hy
+		if points then
+			local p = points[math.random(#points)]
+			hx, hy = p.x, p.y
+			local offset = (hx - centre.x) * dy - (hy - centre.y) * dx
+			if math.abs(offset) < SPRAY_CENTRELINE then
+				side = math.random() < 0.5 and -1 or 1
+			else
+				side = offset > 0 and 1 or -1
+			end
+		else
+			side = math.random() < 0.5 and -1 or 1
+		end
 
-		local out = speed * CONFIG.skimThrow * (0.5 + math.random())
-		local up = speed * CONFIG.skimLift * (0.5 + math.random())
-		sprite(hx, hy, z + 1,
+		local sx, sy = dy * side, -dx * side
+		if not points then
+			local at = along * (math.sqrt(math.random()) * 1.1 - 0.2)
+			hx, hy = hullPoint(e, centre.x + dx * at, centre.y + dy * at, sx, sy, across, z)
+			if not hx then continue end
+		end
+
+		local hz = z
+		if surface then
+			hz = surface(hx, hy)
+			if not hz then continue end
+		end
+
+		local out = speed * CONFIG.skimThrow * (0.5 + math.random()) * (size or 1)
+		local up = speed * CONFIG.skimLift * (0.5 + math.random()) * (size or 1)
+		sprite(hx, hy, hz + 1,
 			vx * carry + sx * out, vy * carry + sy * out, vz * carry + up,
-			(20 + math.random() * 20) * scale, 60 + 140 * energy, r, g, b)
+			(20 + math.random() * 20) * scale * (size or 1), 60 + 140 * energy, r, g, b)
 	end
 end
 
@@ -278,7 +300,7 @@ local function trackList(list, seen, now)
 				local nextTrack = { pos = pos, ang = ang, time = now, wet = wet }
 				if wet and track then
 					if track.wet then
-						skim(e, track, nextTrack, pos, now, wet)
+						skim(e, track, nextTrack, pos, now, wet, viewEye)
 					else
 						queueSplash(e, track, pos, now, wet)
 					end
@@ -569,11 +591,11 @@ end
 
 local loudest, targets = {}, {}
 
-local function updateSounds(eye)
+local function updateSounds(eye, tracks, sounds, gain)
 	for i = #loudest, 1, -1 do
 		loudest[i] = nil
 	end
-	for e, track in pairs(tracked) do
+	for e, track in pairs(tracks) do
 		if track.energy then loudest[#loudest + 1] = e end
 	end
 	if #loudest > SOUND_MAX then
@@ -582,8 +604,8 @@ local function updateSounds(eye)
 
 	table.Empty(targets)
 	for i = 1, math.min(#loudest, SOUND_MAX) do
-		local track = tracked[loudest[i]]
-		targets[loudest[i]] = track.energy * math.Clamp(track.scale, 0.4, 1)
+		local track = tracks[loudest[i]]
+		targets[loudest[i]] = track.energy * math.Clamp(track.scale, 0.4, 1) * (gain or 1)
 	end
 
 	local fade = SOUND_FADE * RealFrameTime()
@@ -603,7 +625,7 @@ local function updateSounds(eye)
 			s.patch:Stop()
 			sounds[e] = nil
 		else
-			local track = tracked[e]
+			local track = tracks[e]
 			local energy = track and track.energy or 0
 			local scale = track and track.scale or 1
 			s.patch:ChangeVolume(s.volume)
@@ -612,7 +634,7 @@ local function updateSounds(eye)
 	end
 end
 
-local function stopSounds()
+local function stopSounds(sounds)
 	for e, s in pairs(sounds) do
 		s.patch:Stop()
 		sounds[e] = nil
@@ -625,7 +647,7 @@ local function update()
 	findCandidates(eye)
 	sweepFar(eye)
 	updateTracked()
-	updateSounds(eye)
+	updateSounds(eye, tracked, sounds)
 	step()
 end
 
@@ -702,13 +724,19 @@ function wakes.Stop()
 	hook.Remove("OnEntityCreated", "borealis_wakes")
 	if IsValid(emitter) then emitter:Finish() end
 	stateRTs, forceRT, simMats, winX, winY, eyeX, eyeY, emitter = {}, nil, nil, {}, {}, nil, nil, nil
-	stopSounds()
+	stopSounds(sounds)
 	tracked, pending, surfaces, candidates = {}, {}, {}, {}
 	farList, farNext, sweepList = {}, {}, nil
 	for i = 1, LEVELS do
 		table.Empty(stamped[i])
 	end
 end
+
+wakes.Floats = floats
+wakes.Skim = skim
+wakes.SkimMin = CONFIG.skimMin
+wakes.SkimSounds = updateSounds
+wakes.StopSkimSounds = stopSounds
 
 function wakes.Texture()
 	if not simMats or not eyeX then return end
