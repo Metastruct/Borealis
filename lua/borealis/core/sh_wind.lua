@@ -14,15 +14,13 @@ wind.HEADING = HEADING
 wind.X, wind.Y = math.cos(HEADING), math.sin(HEADING)
 
 local function amount(name)
-	local w = tod and tod[name]
-
-	return w and w.amount or 0
+	return tod and tod.GetWeather and tod.GetWeather(name) or 0
 end
 
 local function pull(name, range)
-	local w = tod and tod[name]
+	local strength = tod and tod.GetWeatherStrength and tod.GetWeatherStrength(name, tod.GetWeatherIntensity(name)) or 1
 
-	return Lerp(w and w.strength or 1, range[1], range[2])
+	return Lerp(strength, range[1], range[2])
 end
 
 local function target()
@@ -34,15 +32,33 @@ local function target()
 	return s * (1 - FOG_CALM * amount("fog"))
 end
 
-local strength, updatedFrame = nil, -1
+local strength
 
-function wind.Strength()
-	local frame = FrameNumber()
-	if frame ~= updatedFrame then
-		updatedFrame = frame
-		local goal = target()
-		strength = strength and strength + (goal - strength) * math.min(1, RealFrameTime() * EASE) or goal
+local function advance(dt)
+	local goal = target()
+	strength = strength and strength + (goal - strength) * math.min(1, dt * EASE) or goal
+end
+
+if CLIENT then
+	local updatedFrame = -1
+
+	function wind.Strength()
+		local frame = FrameNumber()
+		if frame ~= updatedFrame then
+			updatedFrame = frame
+			advance(RealFrameTime())
+		end
+
+		return strength
 	end
+else
+	hook.Add("Tick", "borealis_wind", function()
+		advance(engine.TickInterval())
+	end)
 
-	return strength
+	function wind.Strength()
+		if not strength then advance(0) end
+
+		return strength
+	end
 end

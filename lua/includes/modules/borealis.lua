@@ -5,7 +5,7 @@ require("bspdata")
 local FILES = {
 	"core/sh_shaderpack",
 	"core/sh_depthslices",
-	"core/cl_wind",
+	"core/sh_wind",
 	"sky/sh_sky",
 	"sky/sh_sunshafts",
 	"core/cl_chunks",
@@ -33,6 +33,7 @@ local FILES = {
 	"weather/sh_fog",
 	"weather/sh_wetness",
 	"weather/sh_drips",
+	"weather/sv_wind_push",
 	"weather/snow/sh_core",
 	"liquids/sh_lava",
 	"liquids/sh_lava_splash",
