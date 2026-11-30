@@ -45,25 +45,46 @@ local function destroy()
 	meshes = nil
 end
 
-local function solid(x, y, z)
-	return bspdata.ClusterAt(x, y, z) < 0
+local function boxPlanes()
+	local cam, m = bspdata.SkyCamera(), BEYOND_MARGIN
+
+	return {
+		{ 1, 0, 0, cam.x0 + m }, { -1, 0, 0, m - cam.x1 },
+		{ 0, 1, 0, cam.y0 + m }, { 0, -1, 0, m - cam.y1 },
+		{ 0, 0, 1, cam.z0 + m }, { 0, 0, -1, m - cam.z1 },
+	}
+end
+
+local function outsideParts(poly, planes, emit)
+	for _, p in ipairs(planes) do
+		local inside, beyond = bspdata.SplitPolygon(poly, p[1], p[2], p[3], p[4])
+		if beyond then emit(beyond) end
+		if not inside then return end
+		poly = inside
+	end
+
+	bspdata.SolidParts(poly, emit)
 end
 
 local function writeMeshes(tris)
-	local toWorld, beyond = bspdata.SkyToWorld, bspdata.BeyondWorld
+	local toWorld = bspdata.SkyToWorld
 	local yieldIfOverBudget = bspdata.FrameBudget()
+	local planes = boxPlanes()
 	local kept, n = {}, 0
+	local function emit(poly)
+		local ax, ay, az = poly[1], poly[2], poly[3]
+		for i = 4, #poly - 5, 3 do
+			kept[n + 1], kept[n + 2], kept[n + 3] = ax, ay, az
+			kept[n + 4], kept[n + 5], kept[n + 6] = poly[i], poly[i + 1], poly[i + 2]
+			kept[n + 7], kept[n + 8], kept[n + 9] = poly[i + 3], poly[i + 4], poly[i + 5]
+			n = n + 9
+		end
+	end
 	for i = 1, #tris, 9 do
 		local ax, ay, az = toWorld(tris[i], tris[i + 1], tris[i + 2])
 		local bx, by, bz = toWorld(tris[i + 3], tris[i + 4], tris[i + 5])
 		local cx, cy, cz = toWorld(tris[i + 6], tris[i + 7], tris[i + 8])
-		if beyond(ax, ay, az, BEYOND_MARGIN) or beyond(bx, by, bz, BEYOND_MARGIN) or beyond(cx, cy, cz, BEYOND_MARGIN)
-			or solid((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3) or solid(ax, ay, az) or solid(bx, by, bz) or solid(cx, cy, cz) then
-			kept[n + 1], kept[n + 2], kept[n + 3] = ax, ay, az
-			kept[n + 4], kept[n + 5], kept[n + 6] = bx, by, bz
-			kept[n + 7], kept[n + 8], kept[n + 9] = cx, cy, cz
-			n = n + 9
-		end
+		outsideParts({ ax, ay, az, bx, by, bz, cx, cy, cz }, planes, emit)
 		yieldIfOverBudget()
 	end
 

@@ -208,6 +208,70 @@ function bspdata.ClusterAt(x, y, z)
 	return vis.leafCluster[leafAt(vis, x, y, z)]
 end
 
+local CLIP_EPSILON = 0.01
+
+function bspdata.SplitPolygon(poly, nx, ny, nz, d)
+	local n = #poly
+	local lo, hi = math.huge, -math.huge
+	for i = 1, n, 3 do
+		local s = nx * poly[i] + ny * poly[i + 1] + nz * poly[i + 2] - d
+		if s < lo then lo = s end
+		if s > hi then hi = s end
+	end
+	if lo >= -CLIP_EPSILON then return poly, nil end
+	if hi <= CLIP_EPSILON then return nil, poly end
+
+	local front, back, nf, nb = {}, {}, 0, 0
+	local px, py, pz = poly[n - 2], poly[n - 1], poly[n]
+	local ps = nx * px + ny * py + nz * pz - d
+	for i = 1, n, 3 do
+		local x, y, z = poly[i], poly[i + 1], poly[i + 2]
+		local s = nx * x + ny * y + nz * z - d
+		if (ps >= 0) ~= (s >= 0) then
+			local t = ps / (ps - s)
+			local ix, iy, iz = px + (x - px) * t, py + (y - py) * t, pz + (z - pz) * t
+			front[nf + 1], front[nf + 2], front[nf + 3] = ix, iy, iz
+			back[nb + 1], back[nb + 2], back[nb + 3] = ix, iy, iz
+			nf, nb = nf + 3, nb + 3
+		end
+		if s >= 0 then
+			front[nf + 1], front[nf + 2], front[nf + 3] = x, y, z
+			nf = nf + 3
+		else
+			back[nb + 1], back[nb + 2], back[nb + 3] = x, y, z
+			nb = nb + 3
+		end
+		px, py, pz, ps = x, y, z, s
+	end
+
+	return nf >= 9 and front or nil, nb >= 9 and back or nil
+end
+
+local splitPolygon = bspdata.SplitPolygon
+
+local function solidParts(vis, node, poly, emit)
+	local bspNodes, bspPlanes = vis.nodes, vis.planes
+	while node >= 0 do
+		local o = node * 3
+		local p = bspNodes[o + 1] * 4
+		local front, back = splitPolygon(poly, bspPlanes[p + 1], bspPlanes[p + 2], bspPlanes[p + 3], bspPlanes[p + 4])
+		if front and back then
+			solidParts(vis, bspNodes[o + 2], front, emit)
+			poly, node = back, bspNodes[o + 3]
+		elseif front then
+			node = bspNodes[o + 2]
+		else
+			node = bspNodes[o + 3]
+		end
+	end
+
+	if vis.leafCluster[-node - 1] < 0 then emit(poly) end
+end
+
+function bspdata.SolidParts(poly, emit)
+	solidParts(bspdata.vis, 0, poly, emit)
+end
+
 function bspdata.WaterSurfaceAt(x, y, z)
 	local vis = bspdata.vis
 	local w = vis.leafWater[leafAt(vis, x, y, z)]
