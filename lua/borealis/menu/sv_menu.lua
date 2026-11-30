@@ -35,7 +35,10 @@ local ACTIONS = {
 		if hours then tod.SetDayLength(hours, reason) end
 	end,
 	weather = function(arg, reason)
-		tod.ForceWeather(arg, reason)
+		local name, intensity = arg:match("^(%S*)%s*(%S*)$")
+		if not name then return end
+
+		tod.ForceWeather(name, reason, tonumber(intensity))
 	end,
 	season = function(arg)
 		if SEASONS[arg] then tod.ForceSeason(arg) end

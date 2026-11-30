@@ -913,13 +913,17 @@ tod.WEATHER_SLOT = 3600
 tod.WEATHER_RAMP = 10 * 60
 
 tod.weathers = tod.weathers or {}
+tod.weather_options = tod.weather_options or {}
 
-function tod.AddWeather(name, probability)
+function tod.AddWeather(name, probability, options)
 	tod.weathers[name] = probability
+	tod.weather_options[name] = options
 end
 
-local function slotRoll(slot)
-	local x = bit.tobit(slot * 374761393 + 1)
+local INTENSITY_SALT = 668265263
+
+local function slotRoll(slot, salt)
+	local x = bit.tobit(slot * 374761393 + (salt or 1))
 	x = bit.bxor(x, bit.lshift(x, 13))
 	x = bit.bxor(x, bit.rshift(x, 17))
 	x = bit.bxor(x, bit.lshift(x, 5))
@@ -959,6 +963,53 @@ function tod.GetWeather(name)
 
 	-- in steps, so the config lerp is not recomputed every frame of the ramp
 	return math.Round(before + (on - before) * into / tod.WEATHER_RAMP, 2)
+end
+
+-- how hard a weather falls in a slot, 0 (light rain, plain snow) to 1 (thunderstorm, blizzard)
+function tod.GetSlotIntensity(slot, name)
+	local options = tod.weather_options[name]
+	local skew = options and options.skew or 1
+
+	return math.Round(slotRoll(slot, INTENSITY_SALT) ^ skew, 2)
+end
+
+function tod.GetWeatherIntensity(name)
+	local now = os.time()
+	local slot = math.floor(now / tod.WEATHER_SLOT)
+	if tod.force_weather ~= nil then
+		return tod.force_intensity or tod.GetSlotIntensity(slot, name)
+	end
+
+	local on = slotWeather(slot) == name
+	local before = slotWeather(slot - 1) == name
+	if not on then
+		return before and tod.GetSlotIntensity(slot - 1, name) or 0
+	end
+
+	local current = tod.GetSlotIntensity(slot, name)
+	local into = now - slot * tod.WEATHER_SLOT
+	if not before or into >= tod.WEATHER_RAMP then return current end
+
+	return math.Round(Lerp(into / tod.WEATHER_RAMP, tod.GetSlotIntensity(slot - 1, name), current), 2)
+end
+
+-- intensity rescaled so the heaviest look starts at options.full
+function tod.GetWeatherStrength(name, intensity)
+	local options = tod.weather_options[name]
+
+	return math.min(intensity / (options and options.full or 1), 1)
+end
+
+function tod.GetWeatherLabel(name, intensity)
+	local options = tod.weather_options[name]
+	local grades = options and options.grades
+	if not grades then return name end
+
+	for _, grade in ipairs(grades) do
+		if intensity < grade[1] then return grade[2] end
+	end
+
+	return grades[#grades][2]
 end
 
 function tod.GetCurrentWeather()
@@ -1069,7 +1120,9 @@ if CLIENT then
 
 	net.Receive("tod_forceweather", function()
 		local name = net.ReadString()
+		local intensity = net.ReadFloat()
 		tod.force_weather = name ~= "" and name or nil
+		tod.force_intensity = tod.force_weather and intensity >= 0 and intensity or nil
 	end)
 end
 
@@ -1132,17 +1185,27 @@ if SERVER then
 	util.AddNetworkString("tod_forceweather")
 	util.AddNetworkString("tod_lightmaps")
 
-	function tod.ForceWeather(name, reason)
+	local function weatherLog(name, intensity)
+		if not name then return "schedule" end
+		if not intensity then return name end
+
+		return string.format("%s at %.2f", name, intensity)
+	end
+
+	-- intensity 0..1, nil follows the hour's roll
+	function tod.ForceWeather(name, reason, intensity)
 		if name == "" then name = nil end
 		if name ~= nil and name ~= "clear" and not tod.weathers[name] then return false end
 
-		if name ~= tod.force_weather then
-			logChange("weather", tod.force_weather or "schedule", name or "schedule", reason)
+		intensity = name and tonumber(intensity) and math.Clamp(tonumber(intensity), 0, 1) or nil
+		if name ~= tod.force_weather or intensity ~= tod.force_intensity then
+			logChange("weather", weatherLog(tod.force_weather, tod.force_intensity), weatherLog(name, intensity), reason)
 		end
 
-		tod.force_weather = name
+		tod.force_weather, tod.force_intensity = name, intensity
 		net.Start("tod_forceweather")
 		net.WriteString(name or "")
+		net.WriteFloat(intensity or -1)
 		net.Broadcast()
 
 		return true
@@ -1209,18 +1272,20 @@ if SERVER then
 
 		aowl.AddCommand("weather", "shows the current and next weather", function(ply)
 			local current = tod.GetCurrentWeather()
+			local label = tod.GetWeatherLabel(current, tod.GetWeatherIntensity(current))
 			local now = os.time()
 			local slot = math.floor(now / tod.WEATHER_SLOT)
 
 			for next_slot = slot + 1, slot + 24 * 7 do
 				local name = tod.GetSlotWeather(next_slot)
 				if name ~= current then
-					ply:ChatPrint(string.format("Weather: %s | Next: %s in %s", current, name, string.NiceTime(next_slot * tod.WEATHER_SLOT - now)))
+					name = tod.GetWeatherLabel(name, tod.GetSlotIntensity(next_slot, name))
+					ply:ChatPrint(string.format("Weather: %s | Next: %s in %s", label, name, string.NiceTime(next_slot * tod.WEATHER_SLOT - now)))
 					return
 				end
 			end
 
-			ply:ChatPrint("Weather: " .. current .. " | Next: " .. current .. " for at least a week")
+			ply:ChatPrint("Weather: " .. label .. " | Next: " .. current .. " for at least a week")
 		end, "players")
 	else
 		concommand.Add("settod", function(ply, _, args)
@@ -1236,6 +1301,7 @@ if SERVER then
 		if tod.force_weather then
 			net.Start("tod_forceweather")
 			net.WriteString(tod.force_weather)
+			net.WriteFloat(tod.force_intensity or -1)
 			net.Send(ply)
 		end
 
@@ -1268,15 +1334,21 @@ tod.override_configs = {}
 -- rises, amount ^ curve.  Overcast is nearly binary outside: a light
 -- rain still falls out of a flat grey sky, so rain wants a curve well
 -- under 1, or half rain leaves half a blue sky behind the streaks.
-function tod.AddOverrideConfig(name, config, probability, curve)
+-- options.heavy is the config at full strength (same keys as config, which
+-- is intensity 0), options.full the intensity where full strength starts,
+-- options.skew shapes the hourly intensity roll as roll ^ skew,
+-- options.grades names it: { { below, label }, ... }.
+function tod.AddOverrideConfig(name, config, probability, curve, options)
 	tod.override_configs[name] = {
 		config = config,
+		heavy = options and options.heavy,
 		curve = curve or 1,
 		amount = 0,
+		strength = 0,
 		lerp = 0
 	}
 
-	tod.AddWeather(name, probability)
+	tod.AddWeather(name, probability, options)
 end
 
 function tod.RemoveOverrideConfig(name)
@@ -1296,6 +1368,7 @@ end
 
 local last_time
 local last_lerp
+local last_override
 
 function tod.SetVolumetricFog(weathers)
 	tod.volumetric_fog = weathers
@@ -1310,7 +1383,7 @@ end
 
 local function volumetricOverride()
 	for name, data in pairs(tod.override_configs) do
-		if data.config == tod.override_config then
+		if data.current == tod.override_config then
 			return volumetric(name)
 		end
 	end
@@ -1339,11 +1412,13 @@ hook.Add("Think", "tod", function()
 		-- the override follows its weather's amount, off costs no lerp
 		for name, data in pairs(tod.override_configs) do
 			local amount = tod.GetWeather(name)
-			if data.amount ~= amount then
-				data.amount = amount
+			local strength = data.heavy and tod.GetWeatherStrength(name, tod.GetWeatherIntensity(name)) or 0
+			if data.amount ~= amount or data.strength ~= strength then
+				data.amount, data.strength = amount, strength
 				data.lerp = amount > 0 and amount ^ data.curve or 0
+				data.current = data.heavy and tod.Lerp(strength, data.config, data.heavy) or data.config
 				if amount > 0 then
-					tod.SetOverrideConfig(data.config, data.lerp)
+					tod.SetOverrideConfig(data.current, data.lerp)
 				else
 					tod.SetOverrideConfig()
 				end
@@ -1423,10 +1498,11 @@ hook.Add("Think", "tod", function()
 			cache[time] = cfg
 		end
 
-		if last_time ~= time or last_lerp ~= tod.override_lerp then
+		if last_time ~= time or last_lerp ~= tod.override_lerp or last_override ~= tod.override_config then
 			tod.SetConfig(cfg)
 			last_time = time
 			last_lerp = tod.override_lerp
+			last_override = tod.override_config
 		end
 	end)
 end)

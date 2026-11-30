@@ -1057,6 +1057,12 @@ function cover.Ground(cx, cy)
 	return ground[columnKey(cx, cy)]
 end
 
+function cover.SpanCoverZ(x, y, top)
+	if not spanData then return end
+
+	return spanCoverZ(x, y, top)
+end
+
 function cover.HeightAt(x, y)
 	local cx, cy = math.floor(x / COLUMN), math.floor(y / COLUMN)
 	local key = columnKey(cx, cy)

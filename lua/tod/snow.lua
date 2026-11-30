@@ -12,7 +12,29 @@ local config =
 	["light_scale"] = 0.8,
 }
 
-tod.AddOverrideConfig("snow", config, 0.2)
+local blizzard =
+{
+	["fog_start"] = 0,
+	["fog_end"] = 1800,
+	["fog_max_density"] = 0.95,
+	["fog_color"] = Vector(255,255,255) * 0.75,
+	["star_intensity"] = 0,
+	["sky_topcolor"] = Vector(1,1,1) * 0.45,
+	["sky_bottomcolor"] = Vector(1,1,1) * 0.45,
+	["sky_starfade"] = 0,
+	["sky_duskintensity"] = 0,
+	["light_scale"] = 0.6,
+}
+
+local BLIZZARD = 0.65 -- intensity where the full blizzard starts, the same as rain's thunderstorm
+local LIGHT_OVERCAST = 0.35
+
+tod.AddOverrideConfig("snow", config, 0.2, nil, {
+	heavy = blizzard,
+	full = BLIZZARD,
+	grades = { { 0.35, "snow" }, { BLIZZARD, "heavy snow" }, { 1, "blizzard" } },
+	presets = { { "snow", 0 }, { "blizzard", 1 } },
+})
 
 if CLIENT then
 	local lastOvercast
@@ -23,7 +45,7 @@ if CLIENT then
 	local snowPaths = {}
 	local snowTint = DEFAULT_TINT
 
-	tod.snow = tod.snow or { amount = 0 }
+	tod.snow = tod.snow or { amount = 0, intensity = 0, strength = 0 }
 
 	function tod.snow.SetTint(tint)
 		snowTint = tint or DEFAULT_TINT
@@ -35,10 +57,12 @@ if CLIENT then
 	hook.Add("Think", "tod_snow", function()
 		time = RealTime()
 		tod.snow.amount = tod.GetWeather("snow")
+		tod.snow.intensity = tod.GetWeatherIntensity("snow")
+		tod.snow.strength = tod.GetWeatherStrength("snow", tod.snow.intensity)
 
 		-- procsky"s grey sky follows the override as it fades in and out
 		local snow = tod.override_configs.snow
-		local overcast = snow and snow.lerp or 0
+		local overcast = (snow and snow.lerp or 0) * Lerp(tod.snow.strength, LIGHT_OVERCAST, 1)
 		local procsky = shaderpack and shaderpack.procsky
 		if procsky and procsky.SetTheme and overcast ~= lastOvercast then
 			lastOvercast = overcast

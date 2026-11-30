@@ -66,9 +66,17 @@ end
 
 local RAIN_MIN = 0.02
 local PROPS_DRY_RATE, PROPS_WET_RATE = 1 / 5, 1
+local POOL_LIGHT = 0.25
+local RIPPLE_LIGHT = 0.3
 
 local wet, pool, active, frozen = 0, 0, false, false
 local propsDry = 1
+
+local function rainStrength()
+	local rain = tod and tod.rain
+
+	return rain and rain.strength or 1
+end
 
 local function ease(value, target, rise, fall, dt)
 	if target > value then
@@ -82,7 +90,7 @@ local function think()
 	local rain = not frozen and tod and tod.rain and tod.rain.amount or 0
 	local dt = RealFrameTime()
 	wet = ease(wet, rain, WET_RATE, DRY_RATE, dt)
-	pool = ease(pool, rain, POOL_RATE, POOL_DRY_RATE, dt)
+	pool = ease(pool, rain * Lerp(rainStrength(), POOL_LIGHT, 1), POOL_RATE, POOL_DRY_RATE, dt)
 	propsDry = ease(propsDry, rain > RAIN_MIN and 0 or 1, PROPS_DRY_RATE, PROPS_WET_RATE, dt)
 	active = wet > 0.001 or pool > 0.001
 end
@@ -250,7 +258,7 @@ local function draw()
 		lutScale = procsky.GetSkyScale() * shaderpack.ToneMapScale()
 	end
 
-	local rain = tod and tod.rain and tod.rain.amount or 0
+	local rain = (tod and tod.rain and tod.rain.amount or 0) * Lerp(rainStrength(), RIPPLE_LIGHT, 1)
 	local fogDensity, fogFalloff, fogBase = fog.Layer()
 	wetConstants:SetUnpacked(
 		CurTime() % 3600, rain, lutWeight, lutScale,

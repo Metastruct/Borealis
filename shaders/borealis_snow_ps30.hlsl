@@ -6,6 +6,7 @@ const float4 Constants0 : register(c0);
 const float4 Constants1 : register(c1);
 const float4 Constants2 : register(c2);
 const float4 Constants3 : register(c3);
+const float4 Constants11 : register(c11);
 
 sampler CoverTex     : register(s0);
 sampler DynamicTex   : register(s1);
@@ -21,6 +22,7 @@ sampler WorldTex     : register(s3);
 #define FILL       Constants2.xyz
 #define FOG_END    Constants2.w
 #define FOG_COLOR  Constants3.xyz
+#define DRIFT      Constants11.xy
 
 #define FADE_START   560.0
 #define FADE_END     760.0
@@ -34,6 +36,9 @@ sampler WorldTex     : register(s3);
 #define DEPTH_NEAR   40.0
 #define HAZE         0.6
 #define FAR_ALPHA    0.35
+#define SHELTER_STEPS 12
+#define SHELTER_MIN_DRIFT 0.05
+#define WINDOW_HALF  720.0
 
 struct PS_IN
 {
@@ -42,12 +47,44 @@ struct PS_IN
 	float2 dimming   : TEXCOORD2;
 };
 
+float CoverAt(float2 xy)
+{
+	float2 col = floor(xy / COLUMN);
+	float2 c = tex2Dlod(CoverTex, float4(frac(col / COLUMNS) + 0.5 / COLUMNS, 0.0, 0.0)).rg;
+
+	return (c.r * 65280.0 + c.g * 255.0) / 65535.0 * Z_RANGE + Z_MIN;
+}
+
+float Sheltered(float3 centre)
+{
+	float drift = length(DRIFT);
+	[branch] if (drift < SHELTER_MIN_DRIFT)
+	{
+		return 0.0;
+	}
+
+	float3 step = float3(DRIFT, 1.0) * (COLUMN / drift);
+	float3 p = centre;
+	[loop] for (int k = 0; k < SHELTER_STEPS; k++)
+	{
+		p += step;
+		if (abs(p.x - EYE.x) > WINDOW_HALF || abs(p.y - EYE.y) > WINDOW_HALF)
+		{
+			break;
+		}
+
+		if (p.z < CoverAt(p.xy) - 1.0)
+		{
+			return 1.0;
+		}
+	}
+
+	return 0.0;
+}
+
 float4 main(PS_IN i) : COLOR
 {
-	float2 col = floor(i.centre.xy / COLUMN);
-	float2 cuv = frac(col / COLUMNS) + 0.5 / COLUMNS;
-	float2 c = tex2D(CoverTex, cuv).rg;
-	float coverZ = (c.r * 65280.0 + c.g * 255.0) / 65535.0 * Z_RANGE + Z_MIN;
+	float coverZ = CoverAt(i.centre.xy);
 
 	float r = length(i.uv);
 	float disc = 1.0 - smoothstep(0.3, 1.0, r);
@@ -64,6 +101,10 @@ float4 main(PS_IN i) : COLOR
 	float3 color = lerp(lit, FOG_COLOR, max(fog, depth * HAZE));
 
 	float a = i.centre.z >= coverZ - 1.0 ? disc * fade * i.dimming.x * i.dimming.y * INTENSITY : 0.0;
+	[branch] if (a > 0.0)
+	{
+		a *= 1.0 - Sheltered(i.centre);
+	}
 
 	return float4(color, a);
 }

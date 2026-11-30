@@ -4,8 +4,8 @@ shaderpack.wind = wind
 local HEADING = math.rad(20)
 local BREEZE_BASE, BREEZE_SWING = 0.3, 0.15
 local BREEZE_PERIOD_A, BREEZE_PERIOD_B = 340, 530
-local RAIN_STRENGTH = 1.5
-local SNOW_STRENGTH = 0.5
+local RAIN_STRENGTH = { 0.5, 1.5 }
+local SNOW_STRENGTH = { 0.5, 1.5 }
 local FOG_CALM = 0.7
 local EASE = 0.2
 local TAU = math.pi * 2
@@ -19,11 +19,17 @@ local function amount(name)
 	return w and w.amount or 0
 end
 
+local function pull(name, range)
+	local w = tod and tod[name]
+
+	return Lerp(w and w.strength or 1, range[1], range[2])
+end
+
 local function target()
 	local t = os.time()
 	local s = BREEZE_BASE + BREEZE_SWING * (math.sin(t / BREEZE_PERIOD_A * TAU) + math.sin(t / BREEZE_PERIOD_B * TAU)) * 0.5
-	s = Lerp(amount("rain"), s, RAIN_STRENGTH)
-	s = Lerp(amount("snow"), s, SNOW_STRENGTH)
+	s = Lerp(amount("rain"), s, pull("rain", RAIN_STRENGTH))
+	s = Lerp(amount("snow"), s, pull("snow", SNOW_STRENGTH))
 
 	return s * (1 - FOG_CALM * amount("fog"))
 end

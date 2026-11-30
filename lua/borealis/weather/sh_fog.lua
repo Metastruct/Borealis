@@ -15,8 +15,8 @@ local FOG_ENABLED = CreateClientConVar("borealis_fog", "0", true, false, "draw v
 
 local PROFILES = {
 	fog = { density = 0.0002, falloff = 250, noise = 0.8 },
-	rain = { density = 0.00025, falloff = 600, noise = 0.4 },
-	snow = { density = 0.0002, falloff = 700, noise = 0.5 },
+	rain = { density = 0.00025, falloff = 600, noise = 0.4, light = 0.2, heavy = 1 },
+	snow = { density = 0.0002, falloff = 700, noise = 0.5, light = 1, heavy = 4 },
 }
 local SUN_GAIN = 1
 local VOLUMETRIC_WEATHERS = { rain = true, fog = true, snow = true }
@@ -62,6 +62,9 @@ local function weather()
 	for name, profile in pairs(PROFILES) do
 		local w = tod[name]
 		local d = profile.density * (w and w.amount or 0)
+		if profile.heavy then
+			d = d * Lerp(w and w.strength or 1, profile.light, profile.heavy)
+		end
 		density = density + d
 		falloff = falloff + profile.falloff * d
 		noise = noise + profile.noise * d

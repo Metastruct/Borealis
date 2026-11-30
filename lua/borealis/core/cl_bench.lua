@@ -174,6 +174,7 @@ local function start()
 	end
 
 	local prevWeather = tod and tod.force_weather
+	local prevIntensity = tod and tod.force_intensity
 	local prevCycle = tod and tod.current_cycle
 	local results = {}
 	for ci = 1, #conds do
@@ -202,6 +203,7 @@ local function start()
 		local c = conds[b.cond]
 		if tod then
 			tod.force_weather = c.weather or prevWeather
+			tod.force_intensity = c.weather and 1 or prevIntensity
 			tod.current_cycle = c.cycle or prevCycle
 		end
 
@@ -215,6 +217,7 @@ local function start()
 		setCvars(nil)
 		if tod then
 			tod.force_weather = prevWeather
+			tod.force_intensity = prevIntensity
 			tod.current_cycle = prevCycle
 		end
 

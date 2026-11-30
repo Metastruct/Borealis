@@ -78,7 +78,8 @@ local EFFECT_GROUPS = {
 	{ "WEATHER", {
 		{ "borealis_precipitations", "Rain and snow", "Drop rain and snow in bad weather", children = {
 			{ "borealis_rain_volume", "Rain volume", "Set how loud rain, drips and thunder are", slider = { 0, 1, 2 } },
-			{ "borealis_rain_mute_losefocus", "Mute unfocused", "Silence rain while the game is in the background" },
+			{ "borealis_wind_volume", "Wind volume", "Set how loud wind is in thunderstorms and blizzards", slider = { 0, 1, 2 } },
+			{ "borealis_rain_mute_losefocus", "Mute unfocused", "Silence rain and wind while the game is in the background" },
 		} },
 		{ "borealis_fog", "Volumetric fog", "Thicken fog so lights shine through it" },
 		{ "borealis_wetness", "Wet surfaces", "Darken wet ground and form puddles", children = {
@@ -123,6 +124,7 @@ local GLYPHS = {
 	clear = { "#..#..#", ".......", "..###..", "#.###.#", "..###..", ".......", "#..#..#" },
 	night = { "...###.", "..##...", ".##....", ".##....", ".##....", "..##...", "...###." },
 	rain = { "..###..", ".#####.", "#######", ".......", "#..#..#", ".#..#..", "..#..#." },
+	thunderstorm = { "..###..", ".#####.", "#######", "...##..", "..##...", "..###..", "....#.." },
 	snow = { "..###..", ".#####.", "#######", ".......", "#.#.#.#", ".......", ".#.#.#." },
 	fog = { ".......", "#######", ".......", ".######", ".......", "#####..", "......." },
 	cloud = { ".......", "..##...", ".####..", ".#####.", "#######", "#######", "......." },
@@ -427,7 +429,7 @@ local function weatherAmount(name)
 	return 1 - most
 end
 
-local forecast = { slot = -1, names = {} }
+local forecast = { slot = -1, names = {}, intensities = {} }
 
 local function getForecast()
 	local slot = math.floor(os.time() / tod.WEATHER_SLOT)
@@ -436,7 +438,8 @@ local function getForecast()
 
 	forecast.slot, forecast.count = slot, count
 	for i = 0, 23 do
-		forecast.names[i] = tod.GetSlotWeather(slot + i)
+		local name = tod.GetSlotWeather(slot + i)
+		forecast.names[i], forecast.intensities[i] = name, tod.GetSlotIntensity(slot + i, name)
 	end
 
 	forecast.next, forecast.nextSlot = nil, nil
@@ -494,8 +497,11 @@ local function elevationAt(samples, hour)
 	return Lerp(f - i, samples[i], samples[math.min(i + 1, 96)])
 end
 
-local function weatherGlyph(name, cycle, samples)
+local function weatherGlyph(name, cycle, samples, intensity)
 	if name == "clear" and elevationAt(samples, cycle * 24) < 0 then return "night" end
+
+	local label = tod.GetWeatherLabel(name, intensity)
+	if GLYPHS[label] then return label end
 
 	return GLYPHS[name] and name or "cloud"
 end
@@ -924,13 +930,25 @@ local function overrideRow(parent, x, y, w, h, specs, labels)
 	labels[#labels + 1] = { x, y + h / 2 }
 
 	local gap = px(6)
-	local bw = math.floor((w - lw - gap * (#specs - 1)) / #specs)
+	local free = w - lw - gap * (#specs - 1)
+	local bracket = surface.GetTextSize("[") + px(8)
+	local widths, wide, rest = {}, 0, #specs
+	for i, spec in ipairs(specs) do
+		local need = isstring(spec[1]) and surface.GetTextSize(spec[1]:upper()) + bracket * 2 or 0
+		if need > free / #specs then
+			widths[i], wide, rest = need, wide + need, rest - 1
+		end
+	end
+
+	local bw = rest > 0 and math.floor((free - wide) / rest) or 0
+	local bx = x + lw
 	for i, spec in ipairs(specs) do
 		local button = vgui.Create("BorealisButton", parent)
 		button:Setup(spec[1], spec[2], spec[3], spec[5] or COL.amber)
 		button.IsActive = spec[4]
-		button:SetPos(x + lw + (i - 1) * (bw + gap), y)
-		button:SetSize(bw, h)
+		button:SetPos(bx, y)
+		button:SetSize(widths[i] or bw, h)
+		bx = bx + (widths[i] or bw) + gap
 	end
 end
 
@@ -980,7 +998,9 @@ local function buildStatus(tab, w, h)
 		local i = self:Slot()
 		local start = (fc.slot + i) * tod.WEATHER_SLOT
 
-		return string.format("%s from %s to %s", fc.names[i], os.date("%H:%M", start), os.date("%H:%M", start + tod.WEATHER_SLOT))
+		local label = tod.GetWeatherLabel(fc.names[i], fc.intensities[i])
+
+		return string.format("%s from %s to %s", label, os.date("%H:%M", start), os.date("%H:%M", start + tod.WEATHER_SLOT))
 	end
 
 	local nameY = sy + headH + px(10)
@@ -1000,7 +1020,16 @@ local function buildStatus(tab, w, h)
 
 		local specs = { { "Auto", function() control("weather", "") end, "Resume the hourly weather schedule", function() return tod.force_weather == nil end, COL.ink } }
 		for _, name in ipairs(weatherNames()) do
-			specs[#specs + 1] = { name, function() control("weather", name) end, "Lock the weather to " .. name, function() return tod.force_weather == name end }
+			local options = tod.weather_options[name]
+			for _, preset in ipairs(options and options.presets or { { name } }) do
+				local label, intensity = preset[1], preset[2]
+				specs[#specs + 1] = { label, function() control("weather", intensity and name .. " " .. intensity or name) end, "Lock the weather to " .. label, function()
+					local forced = tod.force_intensity
+					if tod.force_weather ~= name or (forced == nil) ~= (intensity == nil) then return false end
+
+					return forced == nil or math.abs(forced - intensity) < 0.001
+				end }
+			end
 		end
 		overrideRow(tab, rx, wh - rowH, rw, rowH, specs, labels)
 
@@ -1031,10 +1060,12 @@ local function buildStatus(tab, w, h)
 		local current = tod.GetCurrentWeather()
 		local accent = forced and COL.amber or COL.bright
 		section(rx, 0, rw, "WEATHER", forced and "FORCED" or "SCHEDULED", forced and COL.amber or COL.mid)
-		if reveal(10) > 0 then glyph(weatherGlyph(current, cycle, samples), rx, glyphY, big, accent) end
+		local intensity = tod.GetWeatherIntensity(current)
+		if reveal(10) > 0 then glyph(weatherGlyph(current, cycle, samples, intensity), rx, glyphY, big, accent) end
 		local nx = rx + big * 7 + px(18)
 		local cy = glyphY + big * 3.5
-		local nw = say(current:upper(), FONT.big, nx, cy, accent, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+		local label = tod.GetWeatherLabel(current, intensity)
+		local nw = say(label:upper(), FONT.big, nx, cy, accent, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 		local amount = weatherAmount(current)
 		if amount < 1 then
 			say(percent(amount), FONT.body, nx + nw + px(12), cy + px(4), COL.mid, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
@@ -1054,7 +1085,7 @@ local function buildStatus(tab, w, h)
 			elseif i == 0 then
 				outline(x, stripY, cellW, stripH, COL.dim)
 			end
-			local name = weatherGlyph(fc.names[i], slotCycle((fc.slot + i) * tod.WEATHER_SLOT), samples)
+			local name = weatherGlyph(fc.names[i], slotCycle((fc.slot + i) * tod.WEATHER_SLOT), samples, fc.intensities[i])
 			glyph(name, x + math.floor((cellW - g * 7) / 2), stripY + math.floor((stripH - g * 7) / 2), g, col)
 		end
 
@@ -1063,7 +1094,8 @@ local function buildStatus(tab, w, h)
 		say("+24H", FONT.small, rx + rw, ly, COL.dim, TEXT_ALIGN_RIGHT)
 		local ny = ly + H.small + px(10)
 		if fc.next then
-			leader(rx, ny, rw, "NEXT CHANGE", fc.next:upper() .. " IN " .. duration(fc.nextSlot * tod.WEATHER_SLOT - os.time()))
+			local nextLabel = tod.GetWeatherLabel(fc.next, tod.GetSlotIntensity(fc.nextSlot, fc.next))
+			leader(rx, ny, rw, "NEXT CHANGE", nextLabel:upper() .. " IN " .. duration(fc.nextSlot * tod.WEATHER_SLOT - os.time()))
 		else
 			leader(rx, ny, rw, "NEXT CHANGE", "NONE THIS WEEK", COL.mid)
 		end
