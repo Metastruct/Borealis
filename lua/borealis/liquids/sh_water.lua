@@ -347,7 +347,7 @@ local UNDER_MAT
 local SKY_MAT
 local SUN_MAT
 
-local SHADERS = { "borealis_water_vs30", "borealis_water_ps30", "borealis_underwater_ps30", "borealis_water_skyfill_ps30", "borealis_water_sun_ps30", "borealis_wakesim_ps30" }
+local SHADERS = { "borealis_water_vs30", "borealis_water_ps30", "borealis_underwater_ps30", "borealis_water_skyfill_ps30", "borealis_water_sun_ps30", "borealis_wakesim_ps30", "borealis_passthrough_vs30" }
 local materialSerial = 0
 
 local function initialize()

@@ -690,6 +690,7 @@ function wakes.Start()
 	for i, rt in ipairs(stateRTs) do
 		simMats[i] = CreateShaderMaterial("borealis_wakes_sim" .. i .. "_" .. os.time(), {
 			["$pixshader"] = SIM_PS,
+			["$vertexshader"] = "borealis_passthrough_vs30",
 			["$basetexture"] = rt:GetName(),
 			["$texture1"] = forceRT:GetName(),
 			["$linearread_basetexture"] = 1,

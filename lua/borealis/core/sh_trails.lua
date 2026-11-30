@@ -2,7 +2,7 @@ local STAMP_PS = "borealis_trailstamp_ps30"
 local FILL_PS = "borealis_trailfill_ps30"
 
 if SERVER then
-	shaderpack.AddResources({ STAMP_PS, FILL_PS })
+	shaderpack.AddResources({ STAMP_PS, FILL_PS, "borealis_passthrough_vs30" })
 
 	return
 end
@@ -870,6 +870,7 @@ local function start()
 	})
 	blurMat = CreateShaderMaterial("borealis_trail_blur_" .. suffix, {
 		["$pixshader"] = trails.STAMP_PS,
+		["$vertexshader"] = "borealis_passthrough_vs30",
 		["$basetexture"] = stampRT:GetName(),
 		["$linearread_basetexture"] = 0,
 		["$linearwrite"] = 1,
@@ -879,6 +880,7 @@ local function start()
 
 	local fillKeys = {
 		["$pixshader"] = trails.FILL_PS,
+		["$vertexshader"] = "borealis_passthrough_vs30",
 		["$linearread_basetexture"] = 1,
 		["$linearwrite"] = 1,
 		["$alpha_blend"] = 0,
