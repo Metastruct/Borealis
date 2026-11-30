@@ -114,9 +114,31 @@ if SERVER then
 
 		local light = ents.FindByClass("light_environment")[1]
 		map.pattern = IsValid(light) and light:GetKeyValues().pattern or ""
+
+		map.farz = {}
+		for _, fog in ipairs(ents.FindByClass("env_fog_controller")) do
+			local farz = tonumber(fog:GetKeyValues().farz)
+			if farz and farz > 0 then
+				map.farz[fog] = farz
+			end
+		end
+	end
+
+	function tod.LiftFarZ()
+		for fog in pairs(map.farz or {}) do
+			if IsValid(fog) then
+				fog:Fire("SetFarZ", "-1")
+			end
+		end
 	end
 
 	function tod.RestoreMap()
+		for fog, farz in pairs(map.farz or {}) do
+			if IsValid(fog) then
+				fog:Fire("SetFarZ", tostring(farz))
+			end
+		end
+
 		if map.skyname then
 			RunConsoleCommand("sv_skyname", map.skyname)
 		end
@@ -157,7 +179,10 @@ if SERVER then
 
 	hook.Add("InitPostEntity", "tod", function()
 		captureMap()
-		if tod.Enabled() then GetSky() end
+		if tod.Enabled() then
+			GetSky()
+			tod.LiftFarZ()
+		end
 	end)
 end
 
@@ -1426,6 +1451,7 @@ cvars.AddChangeCallback("sv_tod_enabled", function()
 	if tod.Enabled() then
 		RunConsoleCommand("sv_skyname", "painted")
 		GetSky()
+		tod.LiftFarZ()
 	else
 		tod.RestoreMap()
 	end

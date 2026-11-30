@@ -10,10 +10,11 @@ local skybox3d = shaderpack.skybox3d or {}
 shaderpack.skybox3d = skybox3d
 
 local bspdata, depthslices = bspdata, shaderpack.depthslices
-local ENABLED = CreateClientConVar("borealis_skybox3d", "1", true, false, "give the 3D skybox depth so effects gridRadius into it")
+local ENABLED = CreateClientConVar("borealis_skybox3d", "1", true, false, "introduces 3d skybox depth so effects can be drawn properly in it")
 local SKY_3D = GetConVar("r_3dsky")
 local SKIP_FLAGS = bit.bor(SURF_SKY2D, SURF_SKY, SURF_WARP, SURF_TRANS, SURF_NODRAW, SURF_HINT, SURF_SKIP)
 local CUTOUT_FLAGS = 128 + 256 + 2097152
+local ALPHATEST_FLAG = 256
 local BEYOND_MARGIN = 1
 local MESH_TRIS = 10000
 local RT_FLAGS = 1 + 4 + 8
@@ -38,7 +39,9 @@ local function destroy()
 	end
 
 	for _, c in ipairs(cutouts) do
-		if IsValid(c.ent) then c.ent:Remove() end
+		for _, m in ipairs(c.meshes) do
+			m:Destroy()
+		end
 	end
 	cutouts = {}
 
@@ -55,38 +58,88 @@ local function boxPlanes()
 	}
 end
 
-local function outsideParts(poly, planes, emit)
+local function outsideParts(poly, planes, emit, stride)
 	for _, p in ipairs(planes) do
-		local inside, beyond = bspdata.SplitPolygon(poly, p[1], p[2], p[3], p[4])
+		local inside, beyond = bspdata.SplitPolygon(poly, p[1], p[2], p[3], p[4], stride)
 		if beyond then emit(beyond) end
 		if not inside then return end
 		poly = inside
 	end
 
-	bspdata.SolidParts(poly, emit)
+	bspdata.SolidParts(poly, emit, stride)
 end
 
-local function writeMeshes(tris)
+local function clipOutside(tris, stride, planes, yieldIfOverBudget)
 	local toWorld = bspdata.SkyToWorld
-	local yieldIfOverBudget = bspdata.FrameBudget()
-	local planes = boxPlanes()
 	local kept, n = {}, 0
 	local function emit(poly)
-		local ax, ay, az = poly[1], poly[2], poly[3]
-		for i = 4, #poly - 5, 3 do
-			kept[n + 1], kept[n + 2], kept[n + 3] = ax, ay, az
-			kept[n + 4], kept[n + 5], kept[n + 6] = poly[i], poly[i + 1], poly[i + 2]
-			kept[n + 7], kept[n + 8], kept[n + 9] = poly[i + 3], poly[i + 4], poly[i + 5]
-			n = n + 9
+		for i = stride + 1, #poly - stride * 2 + 1, stride do
+			for k = 0, stride - 1 do
+				kept[n + 1 + k] = poly[1 + k]
+				kept[n + stride + 1 + k] = poly[i + k]
+				kept[n + stride * 2 + 1 + k] = poly[i + stride + k]
+			end
+			n = n + stride * 3
 		end
 	end
-	for i = 1, #tris, 9 do
-		local ax, ay, az = toWorld(tris[i], tris[i + 1], tris[i + 2])
-		local bx, by, bz = toWorld(tris[i + 3], tris[i + 4], tris[i + 5])
-		local cx, cy, cz = toWorld(tris[i + 6], tris[i + 7], tris[i + 8])
-		outsideParts({ ax, ay, az, bx, by, bz, cx, cy, cz }, planes, emit)
+	for i = 1, #tris, stride * 3 do
+		local poly = {}
+		for v = 0, 2 do
+			local o, at = i + v * stride, v * stride
+			poly[at + 1], poly[at + 2], poly[at + 3] = toWorld(tris[o], tris[o + 1], tris[o + 2])
+			for k = 3, stride - 1 do
+				poly[at + 1 + k] = tris[o + k]
+			end
+		end
+		outsideParts(poly, planes, emit, stride)
 		yieldIfOverBudget()
 	end
+
+	return kept, n
+end
+
+local function buildMeshes(kept, n, stride)
+	local out = {}
+	local total = n / (stride * 3)
+	local pos = Vector()
+	for first = 0, total - 1, MESH_TRIS do
+		local count = math.min(MESH_TRIS, total - first)
+		local m = Mesh()
+		mesh.Begin(m, MATERIAL_TRIANGLES, count)
+		for v = first * 3, (first + count) * 3 - 1 do
+			local o = v * stride
+			pos:SetUnpacked(kept[o + 1], kept[o + 2], kept[o + 3])
+			mesh.Position(pos)
+			mesh.TexCoord(0, kept[o + 4] or 0, kept[o + 5] or 0)
+			mesh.Color(255, 255, 255, 255)
+			mesh.AdvanceVertex()
+		end
+		mesh.End()
+		out[#out + 1] = m
+		coroutine.yield()
+	end
+
+	return out
+end
+
+local function cutoutMaterial(name)
+	local mat = Material(name)
+	local params = { ["$color_depth"] = 1, ["$nocull"] = 1, ["$alphatest"] = 1 }
+	local ref = mat:GetFloat("$alphatestreference")
+	if ref and ref > 0 then
+		params["$alphatestreference"] = ref
+	end
+
+	local depth = CreateMaterial("borealis_skybox3d_cutout/" .. name, "DepthWrite", params)
+	depth:SetTexture("$basetexture", mat:GetTexture("$basetexture"))
+
+	return depth
+end
+
+local function writeMeshes(tris, cutoutTris)
+	local yieldIfOverBudget = bspdata.FrameBudget()
+	local planes = boxPlanes()
+	local kept, n = clipOutside(tris, 3, planes, yieldIfOverBudget)
 
 	local x0, y0, z0, x1, y1, z1 = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
 	for i = 1, n, 3 do
@@ -100,47 +153,34 @@ local function writeMeshes(tris)
 	end
 	bounds = { x0, y0, z0, x1, y1, z1 }
 
-	meshes = {}
-	local total = n / 9
-	local pos = Vector()
-	for first = 0, total - 1, MESH_TRIS do
-		local count = math.min(MESH_TRIS, total - first)
-		local m = Mesh()
-		mesh.Begin(m, MATERIAL_TRIANGLES, count)
-		for v = first * 3, (first + count) * 3 - 1 do
-			pos:SetUnpacked(kept[v * 3 + 1], kept[v * 3 + 2], kept[v * 3 + 3])
-			mesh.Position(pos)
-			mesh.TexCoord(0, 0, 0)
-			mesh.Color(255, 255, 255, 255)
-			mesh.AdvanceVertex()
+	local built = {}
+	for name, list in pairs(cutoutTris) do
+		local cutKept, cutN = clipOutside(list, 5, planes, yieldIfOverBudget)
+		if cutN > 0 then
+			built[#built + 1] = { material = cutoutMaterial(name), meshes = buildMeshes(cutKept, cutN, 5) }
 		end
-		mesh.End()
-		meshes[#meshes + 1] = m
-		coroutine.yield()
 	end
+
+	cutouts = built
+	meshes = buildMeshes(kept, n, 3)
 end
 
-local function opaqueMaterial(name)
+local function materialKind(name)
 	local mat = Material(name)
+	if mat:IsError() then return nil end
 
-	return not mat:IsError() and bit.band(mat:GetInt("$flags"), CUTOUT_FLAGS) == 0
-end
+	local flags = mat:GetInt("$flags")
+	if bit.band(flags, ALPHATEST_FLAG) ~= 0 then
+		local tex = mat:GetTexture("$basetexture")
 
-local function addCutoutProp(prop)
-	local ent = ClientsideModel(prop.model, RENDERGROUP_OPAQUE)
-	if not IsValid(ent) then return end
+		return tex and not tex:IsError() and "cutout" or nil
+	end
 
-	local scale = bspdata.SkyCamera().scale * prop.scale
-	local m = Matrix()
-	m:Scale(Vector(scale, scale, scale))
-	ent:SetNoDraw(true)
-	ent:SetPos(Vector(bspdata.SkyToWorld(prop.origin:Unpack())))
-	ent:SetAngles(prop.angles)
-	ent:EnableMatrix("RenderMultiply", m)
-	cutouts[#cutouts + 1] = { ent = ent, pos = ent:GetPos(), radius = ent:GetModelRadius() * scale }
+	return bit.band(flags, CUTOUT_FLAGS) == 0 and "opaque" or nil
 end
 
 local function addStaticProps(out)
+	local cutoutTris, kinds = {}, {}
 	local meshesByModel = {}
 	local m, scale = Matrix(), Vector()
 	for _, prop in ipairs(bspdata.StaticProps()) do
@@ -157,25 +197,39 @@ local function addStaticProps(out)
 			m:SetAngles(prop.angles)
 			scale:SetUnpacked(prop.scale, prop.scale, prop.scale)
 			m:Scale(scale)
-			local cutout = false
 			for _, part in ipairs(parts or {}) do
-				if opaqueMaterial(part.material) then
+				local kind = kinds[part.material]
+				if kind == nil then
+					kind = materialKind(part.material) or false
+					kinds[part.material] = kind
+				end
+
+				if kind == "opaque" then
 					for _, v in ipairs(part.triangles) do
 						local p = m * v.pos
 						local n = #out
 						out[n + 1], out[n + 2], out[n + 3] = p.x, p.y, p.z
 					end
-				else
-					cutout = true
+				elseif kind == "cutout" then
+					local list = cutoutTris[part.material]
+					if not list then
+						list = {}
+						cutoutTris[part.material] = list
+					end
+
+					for _, v in ipairs(part.triangles) do
+						local p = m * v.pos
+						local n = #list
+						list[n + 1], list[n + 2], list[n + 3], list[n + 4], list[n + 5] = p.x, p.y, p.z, v.u, v.v
+					end
 				end
 			end
 
-			if cutout then addCutoutProp(prop) end
 			coroutine.yield()
 		end
 	end
 
-	return out
+	return out, cutoutTris
 end
 
 local function buildRoutine()
@@ -296,37 +350,25 @@ local function writeDepthTexture(eye)
 	render.PopRenderTarget()
 end
 
-local function gridRadius()
-	local r = 0
-	for _, grid in pairs(shaderpack.chunks.grids) do
-		if grid.started then r = math.max(r, grid.radius) end
-	end
-
-	return r
-end
-
-local function drawCutouts(eye)
-	local r = gridRadius()
-	if r <= 0 or #cutouts == 0 then return end
-
-	render.SuppressEngineLighting(true)
+local function drawCutouts()
+	cam.PushModelMatrix(IDENTITY, false)
 	for _, c in ipairs(cutouts) do
-		local limit = r + c.radius
-		if c.pos:DistToSqr(eye) < limit * limit and IsValid(c.ent) then
-			c.ent:DrawModel()
+		render.SetMaterial(c.material)
+		for _, m in ipairs(c.meshes) do
+			m:Draw()
 		end
 	end
-	render.SuppressEngineLighting(false)
+	cam.PopModelMatrix()
 end
 
-local function writeHardwareDepth(eye)
+local function writeHardwareDepth()
 	render.SetMaterial(depthMat)
 	render.OverrideColorWriteEnable(true, false)
 	render.OverrideAlphaWriteEnable(true, false)
 	render.OverrideDepthEnable(true, true)
 	drawMeshes()
+	drawCutouts()
 	render.OverrideDepthEnable(false, false)
-	drawCutouts(eye)
 	render.OverrideAlphaWriteEnable(false, false)
 	render.OverrideColorWriteEnable(false, false)
 end
@@ -337,7 +379,7 @@ local function draw(bDepth, bSkybox, b3DSky)
 	if not skybox3d.Visible(eye) then return end
 
 	writeDepthTexture(eye)
-	writeHardwareDepth(eye)
+	writeHardwareDepth()
 end
 
 local function stop()

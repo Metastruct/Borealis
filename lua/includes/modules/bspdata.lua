@@ -210,10 +210,11 @@ end
 
 local CLIP_EPSILON = 0.01
 
-function bspdata.SplitPolygon(poly, nx, ny, nz, d)
+function bspdata.SplitPolygon(poly, nx, ny, nz, d, stride)
+	stride = stride or 3
 	local n = #poly
 	local lo, hi = math.huge, -math.huge
-	for i = 1, n, 3 do
+	for i = 1, n, stride do
 		local s = nx * poly[i] + ny * poly[i + 1] + nz * poly[i + 2] - d
 		if s < lo then lo = s end
 		if s > hi then hi = s end
@@ -222,41 +223,45 @@ function bspdata.SplitPolygon(poly, nx, ny, nz, d)
 	if hi <= CLIP_EPSILON then return nil, poly end
 
 	local front, back, nf, nb = {}, {}, 0, 0
-	local px, py, pz = poly[n - 2], poly[n - 1], poly[n]
-	local ps = nx * px + ny * py + nz * pz - d
-	for i = 1, n, 3 do
-		local x, y, z = poly[i], poly[i + 1], poly[i + 2]
-		local s = nx * x + ny * y + nz * z - d
+	local prev = n - stride + 1
+	local ps = nx * poly[prev] + ny * poly[prev + 1] + nz * poly[prev + 2] - d
+	for i = 1, n, stride do
+		local s = nx * poly[i] + ny * poly[i + 1] + nz * poly[i + 2] - d
 		if (ps >= 0) ~= (s >= 0) then
 			local t = ps / (ps - s)
-			local ix, iy, iz = px + (x - px) * t, py + (y - py) * t, pz + (z - pz) * t
-			front[nf + 1], front[nf + 2], front[nf + 3] = ix, iy, iz
-			back[nb + 1], back[nb + 2], back[nb + 3] = ix, iy, iz
-			nf, nb = nf + 3, nb + 3
+			for k = 0, stride - 1 do
+				local v = poly[prev + k] + (poly[i + k] - poly[prev + k]) * t
+				front[nf + 1 + k], back[nb + 1 + k] = v, v
+			end
+			nf, nb = nf + stride, nb + stride
 		end
 		if s >= 0 then
-			front[nf + 1], front[nf + 2], front[nf + 3] = x, y, z
-			nf = nf + 3
+			for k = 0, stride - 1 do
+				front[nf + 1 + k] = poly[i + k]
+			end
+			nf = nf + stride
 		else
-			back[nb + 1], back[nb + 2], back[nb + 3] = x, y, z
-			nb = nb + 3
+			for k = 0, stride - 1 do
+				back[nb + 1 + k] = poly[i + k]
+			end
+			nb = nb + stride
 		end
-		px, py, pz, ps = x, y, z, s
+		prev, ps = i, s
 	end
 
-	return nf >= 9 and front or nil, nb >= 9 and back or nil
+	return nf >= stride * 3 and front or nil, nb >= stride * 3 and back or nil
 end
 
 local splitPolygon = bspdata.SplitPolygon
 
-local function solidParts(vis, node, poly, emit)
+local function solidParts(vis, node, poly, emit, stride)
 	local bspNodes, bspPlanes = vis.nodes, vis.planes
 	while node >= 0 do
 		local o = node * 3
 		local p = bspNodes[o + 1] * 4
-		local front, back = splitPolygon(poly, bspPlanes[p + 1], bspPlanes[p + 2], bspPlanes[p + 3], bspPlanes[p + 4])
+		local front, back = splitPolygon(poly, bspPlanes[p + 1], bspPlanes[p + 2], bspPlanes[p + 3], bspPlanes[p + 4], stride)
 		if front and back then
-			solidParts(vis, bspNodes[o + 2], front, emit)
+			solidParts(vis, bspNodes[o + 2], front, emit, stride)
 			poly, node = back, bspNodes[o + 3]
 		elseif front then
 			node = bspNodes[o + 2]
@@ -268,8 +273,8 @@ local function solidParts(vis, node, poly, emit)
 	if vis.leafCluster[-node - 1] < 0 then emit(poly) end
 end
 
-function bspdata.SolidParts(poly, emit)
-	solidParts(bspdata.vis, 0, poly, emit)
+function bspdata.SolidParts(poly, emit, stride)
+	solidParts(bspdata.vis, 0, poly, emit, stride or 3)
 end
 
 function bspdata.WaterSurfaceAt(x, y, z)
