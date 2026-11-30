@@ -110,10 +110,10 @@ local function farColumn(cx, cy, z)
 	local x, y = (cx + 0.5) * FAR_COLUMN, (cy + 0.5) * FAR_COLUMN
 	farTrace.start:SetUnpacked(x, y, z + FAR_TRACE_HEIGHT)
 	farTrace.endpos:SetUnpacked(x, y, z - FAR_TRACE_DEPTH)
-	local tr = util.TraceLine(farTrace)
+	local tr = bspdata.TraceLine(farTrace)
 	if tr.StartSolid then
 		farTrace.start:SetUnpacked(x, y, z + FAR_TRACE_HEIGHT_LOW)
-		tr = util.TraceLine(farTrace)
+		tr = bspdata.TraceLine(farTrace)
 		if tr.StartSolid then return FAR_DEFAULT end
 	end
 
@@ -121,7 +121,7 @@ local function farColumn(cx, cy, z)
 
 	farWater.start:Set(farTrace.start)
 	farWater.endpos:SetUnpacked(x, y, tr.HitPos.z - SHORE_DEPTH)
-	local water = util.TraceLine(farWater)
+	local water = bspdata.TraceLine(farWater)
 
 	return cover.GLOSS[tr.MatType] or 1, water.Hit and not water.StartSolid and water.HitPos.z or nil
 end
