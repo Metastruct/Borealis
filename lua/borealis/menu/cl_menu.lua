@@ -142,7 +142,7 @@ for name, rows in pairs(GLYPHS) do
 end
 
 local TITLE = "BOREALIS"
-local TITLE_WIDTH_PER_SIZE = 8.35
+local TITLE_REFERENCE_SIZE = 100
 local WINDOW_W, WINDOW_H = 1080, 720
 local TTY_CPS = 1400
 local SEGMENTS = 20
@@ -210,8 +210,15 @@ end
 local function buildTitle(length)
 	FONT.title = "borealis_menu_title"
 
-	local size = math.max(10, math.floor(length / TITLE_WIDTH_PER_SIZE))
-	surface.CreateFont(FONT.title, { font = fontFace("Nine Circles"), size = size, weight = 400, antialias = true, extended = true })
+	local function create(size)
+		surface.CreateFont(FONT.title, { font = fontFace("Nine Circles"), size = size, weight = 400, antialias = true, extended = true })
+	end
+
+	create(TITLE_REFERENCE_SIZE)
+	surface.SetFont(FONT.title)
+	local tw = surface.GetTextSize(TITLE)
+	local scale = tw > 0 and TITLE_REFERENCE_SIZE / tw or 1 / 8.35
+	create(math.max(10, math.floor(length * scale)))
 end
 
 local function buildFonts()
