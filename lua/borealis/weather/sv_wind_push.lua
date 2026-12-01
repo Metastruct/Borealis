@@ -69,9 +69,10 @@ local function classify(ent, state)
 	if ent:GetMoveType() ~= MOVETYPE_VPHYSICS or IsValid(ent:GetParent()) or ent:GetPhysicsObjectCount() ~= 1 then return end
 
 	local phys = ent:GetPhysicsObjectNum(0)
-	if not phys:IsMotionEnabled() or not push.Outside(ent:WorldSpaceCenter()) then return end
+	if not IsValid(phys) or not phys:IsMotionEnabled() or not push.Outside(ent:WorldSpaceCenter()) then return end
 
 	local mins, maxs = phys:GetAABB()
+	if not mins then mins, maxs = ent:GetCollisionBounds() end
 	local hx, hy, hz = (maxs.x - mins.x) * 0.5, (maxs.y - mins.y) * 0.5, (maxs.z - mins.z) * 0.5
 	local ang = phys:GetAngles()
 	local f, r, u = ang:Forward(), ang:Right(), ang:Up()
