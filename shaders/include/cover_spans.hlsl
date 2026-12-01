@@ -5,6 +5,7 @@
 #define COVER_EXPOSURE_STEP 256.0
 #define COVER_EXPOSURE_EDGE 0.1
 #define COVER_EXPOSURE_BELOW 56.0
+#define COVER_EXPOSURE_ALPHA_OFFSET (1.0 / 128.0)
 
 float2 CoverSpansColumnOf(float2 xy)
 {
@@ -82,6 +83,7 @@ float2 CoverExposureLayers(sampler exposure, float3 p, float4 frame, float top)
 	float2 uv = (p.xy - frame.xy) * frame.z + 0.5;
 	float window = saturate(min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) / COVER_EXPOSURE_EDGE);
 	float4 e = tex2Dlod(exposure, float4(uv, 0.0, 0.0));
+	e.a -= COVER_EXPOSURE_ALPHA_OFFSET;
 	float u = clamp((p.z - frame.w) / COVER_EXPOSURE_STEP, 0.0, top);
 	float4 w = saturate(1.0 - abs(u - float4(0.0, 1.0, 2.0, 3.0)));
 

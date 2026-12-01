@@ -36,5 +36,5 @@ float4 main(PS_IN i) : COLOR
 		open += float4(CoverSpansInside(a, b, z.x, zBelow.x), CoverSpansInside(a, b, z.y, zBelow.y), CoverSpansInside(a, b, z.z, zBelow.z), CoverSpansInside(a, b, z.w, zBelow.w));
 	}
 
-	return open / SAMPLES;
+	return open / SAMPLES + float4(0.0, 0.0, 0.0, COVER_EXPOSURE_ALPHA_OFFSET);
 }
