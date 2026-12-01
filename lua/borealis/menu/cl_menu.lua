@@ -126,6 +126,7 @@ local GLYPHS = {
 	rain = { "..###..", ".#####.", "#######", ".......", "#..#..#", ".#..#..", "..#..#." },
 	thunderstorm = { "..###..", ".#####.", "#######", "...##..", "..##...", "..###..", "....#.." },
 	snow = { "..###..", ".#####.", "#######", ".......", "#.#.#.#", ".......", ".#.#.#." },
+	blizzard = { "..###..", ".#####.", "#######", ".#.....", "###..#.", ".#..###", ".....#." },
 	fog = { ".......", "#######", ".......", ".######", ".......", "#####..", "......." },
 	cloud = { ".......", "..##...", ".####..", ".#####.", "#######", "#######", "......." },
 }
@@ -363,10 +364,6 @@ local function clock(cycle)
 	return string.format("%02d:%02d", math.floor(minutes / 60), minutes % 60)
 end
 
-local function percent(v)
-	return string.format("%d%%", math.Round(math.Clamp(v or 0, 0, 1) * 100))
-end
-
 local function isAdmin()
 	local lp = LocalPlayer()
 
@@ -426,17 +423,6 @@ local function weatherNames()
 	table.insert(names, 1, "clear")
 
 	return names
-end
-
-local function weatherAmount(name)
-	if name ~= "clear" then return tod.GetWeather(name) end
-
-	local most = 0
-	for other in pairs(tod.weathers) do
-		most = math.max(most, tod.GetWeather(other))
-	end
-
-	return 1 - most
 end
 
 local forecast = { slot = -1, names = {}, intensities = {} }
@@ -1075,11 +1061,7 @@ local function buildStatus(tab, w, h)
 		local nx = rx + big * 7 + px(18)
 		local cy = glyphY + big * 3.5
 		local label = tod.GetWeatherLabel(current, intensity)
-		local nw = say(label:upper(), FONT.big, nx, cy, accent, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-		local amount = weatherAmount(current)
-		if amount < 1 then
-			say(percent(amount), FONT.body, nx + nw + px(12), cy + px(4), COL.mid, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-		end
+		say(label:upper(), FONT.big, nx, cy, accent, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 
 		local fc = getForecast()
 		local hovered = strip:IsHovered() and strip:Slot()
