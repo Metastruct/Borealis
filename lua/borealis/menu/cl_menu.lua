@@ -1036,9 +1036,18 @@ local function buildStatus(tab, w, h)
 		end
 		overrideRow(tab, rx, wh - rowH, rw, rowH, specs, labels)
 
-		specs = { { "Auto", function() control("season", "") end, "Follow the calendar from the next map change", function() return tod.season_cvar:GetString() == "" end, COL.ink } }
+		local function pickSeason(season)
+			local target = season ~= "" and season or tod.GetCalendarSeason()
+			if target == (tod.loaded_season or tod.GetSeason()) then
+				control("season", season)
+			else
+				tab:GetParent():AskSeason(season, target)
+			end
+		end
+
+		specs = { { "Auto", function() pickSeason("") end, "Follow the calendar", function() return tod.forced_season == "" end, COL.ink } }
 		for _, season in ipairs({ "summer", "autumn", "winter" }) do
-			specs[#specs + 1] = { season, function() control("season", season) end, "Lock the season to " .. season .. " from the next map change", function() return tod.season_cvar:GetString():lower() == season end }
+			specs[#specs + 1] = { season, function() pickSeason(season) end, "Lock the season to " .. season, function() return tod.forced_season == season end }
 		end
 		overrideRow(tab, rx, h - rowH, rw, rowH, specs, labels)
 	end
@@ -1103,7 +1112,7 @@ local function buildStatus(tab, w, h)
 		local loaded = tod.loaded_season or season
 		local now = os.date("*t")
 		local calendar = calendarSeason(now.month)
-		local seasonForced = tod.season_cvar:GetString() ~= ""
+		local seasonForced = tod.forced_season ~= ""
 		section(rx, sy, rw, "SEASON", seasonForced and "FORCED" or "CALENDAR", seasonForced and COL.amber or COL.mid)
 		say(loaded:upper(), FONT.big, rx, nameY, loaded ~= calendar and COL.amber or COL.bright)
 		local noteY = nameY + H.big * 0.8 - H.small * 0.8
@@ -1475,6 +1484,56 @@ local function buildLightmapNotice(tab)
 	end
 end
 
+local function buildSeasonPrompt(panel, w, h, frame)
+	local rowH = px(26)
+	local bw = px(190)
+	local gap = px(10)
+	local headH = H.small + px(2)
+	local nameY = headH + px(18)
+	local lineY = nameY + H.big + px(14)
+
+	local apply = vgui.Create("BorealisButton", panel)
+	apply:Setup("Switch now", function()
+		if frame.Applying then return end
+		frame.Applying = true
+		control("season_reload", frame.Pending.arg)
+	end, function() return frame.Pending and "Switch to " .. frame.Pending.target .. " now" end, COL.amber)
+	apply.IsActive = function() return frame.Applying end
+	apply:SetPos(0, h - rowH)
+	apply:SetSize(bw, rowH)
+
+	local later = vgui.Create("BorealisButton", panel)
+	later:Setup("Switch later", function()
+		control("season", frame.Pending.arg)
+		frame:AskSeason()
+	end, function() return frame.Pending and "Switch to " .. frame.Pending.target .. " on the next map load" end, COL.amber)
+	later:SetPos(bw + gap, h - rowH)
+	later:SetSize(bw, rowH)
+
+	local cancel = vgui.Create("BorealisButton", panel)
+	cancel:Setup("Cancel", function() frame:AskSeason() end, function() return "Keep " .. (tod.loaded_season or tod.GetSeason()) end, COL.ink)
+	cancel:SetPos((bw + gap) * 2, h - rowH)
+	cancel:SetSize(bw, rowH)
+
+	function panel:Think()
+		later:SetVisible(not frame.Applying)
+		cancel:SetVisible(not frame.Applying)
+	end
+
+	function panel:Paint()
+		local pending = frame.Pending
+		if not pending then return end
+
+		section(0, 0, w, "SEASON", pending.arg == "" and "CALENDAR" or "FORCED", COL.amber)
+		say((tod.loaded_season or tod.GetSeason()):upper() .. " > " .. pending.target:upper(), FONT.big, 0, nameY, COL.amber)
+
+		local players = player.GetCount()
+		say(players > 1 and "Switching now reloads the map for all " .. players .. " players." or "Switching now reloads the map.", FONT.body, 0, lineY, COL.amber)
+		say("Everything spawned will be removed.", FONT.body, 0, lineY + H.body + px(4), COL.amber)
+		if frame.Applying then say("Reloading the map...", FONT.body, 0, h - rowH - H.body - px(14), COL.amber) end
+	end
+end
+
 local MAT
 
 local function shaderReady()
@@ -1559,6 +1618,12 @@ function FRAME:Init()
 	self.LightmapNotice:SetVisible(false)
 	buildLightmapNotice(self.LightmapNotice)
 
+	self.SeasonPrompt = vgui.Create("EditablePanel", self)
+	self.SeasonPrompt:SetPos(self.ContentX, cy)
+	self.SeasonPrompt:SetSize(self.ContentW, ch)
+	self.SeasonPrompt:SetVisible(false)
+	buildSeasonPrompt(self.SeasonPrompt, self.ContentW, ch, self)
+
 	local offW = px(84)
 	self.OffX = w - self.Side - offW
 	local off = vgui.Create("BorealisKey", self)
@@ -1590,9 +1655,14 @@ function FRAME:SetTab(id)
 	end
 	self.Active = id
 	menu.LastTab = id
+	if not self.Applying then self.Pending = nil end
 	for tabId, tab in pairs(self.Tabs) do
-		tab:SetVisible(tabId == id)
+		tab:SetVisible(not self.Overlay and tabId == id)
 	end
+end
+
+function FRAME:AskSeason(arg, target)
+	self.Pending = arg and { arg = arg, target = target } or nil
 end
 
 function FRAME:Close()
@@ -1616,10 +1686,14 @@ end
 
 function FRAME:Think()
 	local updating = tod and tod.updating_lightmaps or false
-	if self.LightmapNotice:IsVisible() ~= updating then
-		self.LightmapNotice:SetVisible(updating)
+	local overlay = updating and self.LightmapNotice or self.Pending and self.SeasonPrompt or nil
+	if overlay ~= self.Overlay then
+		self.Overlay = overlay
+		tty.start = RealTime() + 0.04
+		self.LightmapNotice:SetVisible(overlay == self.LightmapNotice)
+		self.SeasonPrompt:SetVisible(overlay == self.SeasonPrompt)
 		for id, tab in pairs(self.Tabs) do
-			tab:SetVisible(not updating and id == self.Active)
+			tab:SetVisible(not overlay and id == self.Active)
 		end
 	end
 

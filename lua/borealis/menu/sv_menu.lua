@@ -43,6 +43,18 @@ local ACTIONS = {
 	season = function(arg)
 		if SEASONS[arg] then tod.ForceSeason(arg) end
 	end,
+	season_reload = function(arg, reason)
+		if not SEASONS[arg] or not tod.ForceSeason(arg) then return end
+
+		local season = tod.GetSeason()
+		if season == tod.loaded_season then return end
+
+		local map = game.GetMap()
+		print(string.format("season %s -> %s, reloading %s: %s", tod.loaded_season, season, map, reason))
+		timer.Simple(1, function()
+			RunConsoleCommand("changelevel", map)
+		end)
+	end,
 }
 
 net.Receive(TAG, function(_, ply)

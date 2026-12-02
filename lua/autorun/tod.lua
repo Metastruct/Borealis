@@ -1541,31 +1541,63 @@ if SERVER then
 	AddCSLuaFile("tod/default_cycle.lua")
 end
 
-tod.season_cvar = CreateConVar("sv_tod_season", "", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE), "forces the season on the next map load: winter, autumn or summer, empty for current season")
 tod.loaded_season_cvar = CreateConVar("sv_tod_loaded_season", "", bit.bor(FCVAR_REPLICATED, FCVAR_DONTRECORD), "season the server loaded the current map with, set by tod")
 
 local SEASONS = {winter = true, autumn = true, summer = true}
+local SEASON_PATH = "tod/season.txt"
 
-function tod.GetSeason()
-	local forced = tod.season_cvar:GetString():lower()
-	if SEASONS[forced] then return forced end
-
-	local month = tonumber(os.date("%m")) or -1
+function tod.GetCalendarSeason()
+	local month = SERVER and tonumber(os.date("%m")) or os.date("!*t", os.time() + tod.utc_offset).month
 	if month >= 12 or month <= 2 then return "winter" end
 	if month == 10 or month == 11 then return "autumn" end
 
 	return "summer"
 end
 
+function tod.GetSeason()
+	if SEASONS[tod.forced_season] then return tod.forced_season end
+
+	return tod.GetCalendarSeason()
+end
+
 if SERVER then
+	util.AddNetworkString("tod_season")
+
+	local saved = (file.Read(SEASON_PATH, "DATA") or ""):Trim():lower()
+	tod.forced_season = SEASONS[saved] and saved or ""
+
+	local function sendSeason(target)
+		net.Start("tod_season")
+		net.WriteString(tod.forced_season)
+		if target then net.Send(target) else net.Broadcast() end
+	end
+
 	function tod.ForceSeason(season)
 		season = season and season:lower() or ""
 		if season ~= "" and not SEASONS[season] then return false end
 
-		RunConsoleCommand("sv_tod_season", season)
+		tod.forced_season = season
+		if season == "" then
+			file.Delete(SEASON_PATH)
+		else
+			file.CreateDir("tod")
+			file.Write(SEASON_PATH, season)
+		end
+
+		sendSeason()
 
 		return true
 	end
+
+	hook.Add("PlayerInitialSpawn", "tod_season", function(ply)
+		if IsValid(ply) then sendSeason(ply) end
+	end)
+else
+	tod.forced_season = tod.forced_season or ""
+
+	net.Receive("tod_season", function()
+		tod.forced_season = net.ReadString()
+	end)
 end
 -- weather
 do
