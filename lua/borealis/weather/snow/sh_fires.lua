@@ -47,13 +47,11 @@ local groundTrace = { mask = MASK_SOLID_BRUSHONLY, start = Vector(), endpos = Ve
 local base = Vector()
 
 local function heatOf(ent)
-	local class = ent:GetClass()
-	if class == "vfire" then
+	if ent:GetClass() == "vfire" then
 		base:Set(ent:GetPos())
 
 		return (vFireBaseRadius and vFireBaseRadius(ent:GetFireState()) or MIN_RADIUS) * VFIRE_SCALE
 	end
-	if class:sub(1, 6) == "vfire_" then return end
 
 	local size = ent:GetNW2Float(FIRE_SIZE, 0)
 	if size > 0 then
@@ -62,7 +60,9 @@ local function heatOf(ent)
 		return size * FIRE_SIZE_SCALE
 	end
 
-	if ent:IsOnFire() then
+	if vFireIsVFireEnt and vFireIsVFireEnt(ent) then return end
+
+	if ent:IsOnFire() and not (vFireInstalled and next(vFireGetFires(ent))) then
 		local mins, maxs = ent:WorldSpaceAABB()
 		base:SetUnpacked((mins.x + maxs.x) * 0.5, (mins.y + maxs.y) * 0.5, mins.z)
 
