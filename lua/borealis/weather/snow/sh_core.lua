@@ -112,6 +112,7 @@ local FILES = {
 	"cl_breath",
 	"cl_icicles",
 	"cl_impacts",
+	"sh_fires",
 	"sv_impacts",
 	"cl_render",
 }

@@ -7,6 +7,8 @@ local MIN_NZ = 0.5
 local MIN_DESCENT = 0.05
 local GROOVE_RADIUS, GROOVE_DEPTH, GROOVE_STEP, GROOVE_MAX = 2.5, 0.8, 2, 40
 local CRATER_SCALE, CRATER_MIN, CRATER_MAX = 0.3, 24, 128
+local BARE_CORE = 0.75
+local SHAPE_SPREAD = 1.3
 local UP = Vector(0, 0, 1)
 
 local groundRes = {}
@@ -47,7 +49,9 @@ function impacts.Blast(pos, radius)
 	local r = math.Clamp(radius * CRATER_SCALE, CRATER_MIN, CRATER_MAX) * (1 - height)
 	if r < GROOVE_RADIUS then return end
 
-	snow.trails.Stamp(ground.x, ground.y, r, 1)
+	local shape = snow.trails.Shape()
+	snow.trails.Stamp(ground.x, ground.y, r * SHAPE_SPREAD, 1, shape)
+	snow.trails.Melt(ground.x, ground.y, r * SHAPE_SPREAD * BARE_CORE, 1, shape)
 
 	if snow.powder.Active() then
 		sprayPos:SetUnpacked(ground.x, ground.y, ground.z + DEPTH)

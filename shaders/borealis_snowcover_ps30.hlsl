@@ -51,6 +51,8 @@ sampler Flashlight : register(s4);
 #define POM_MIN_SLOPE 0.12
 #define TRAIL_PEAK_MIN 0.01
 #define TRAIL_FLOOR 0.5
+#define MELT_GAIN 2.0
+#define MELT_CLIP 1.5
 #define SOFT_A float2(1.8, 0.7)
 #define SOFT_B float2(-0.7, 1.8)
 #define GRAD_STEP 2.0
@@ -124,16 +126,16 @@ void trailSelect(float2 xy)
 	trailB = trailLevel(min(k + 1.0, TRAIL_LEVELS - 1.0));
 }
 
-float trailTap(float2 xy, float3 level)
+float2 trailTap(float2 xy, float3 level)
 {
 	float2 u = frac(float2(xy.x, -xy.y) / (level.z * TRAIL_LEVEL)) * TRAIL_LEVEL;
 
-	return tex2Dlod(Trail, float4((level.xy + u) / TRAIL_ATLAS, 0.0, 0.0)).r;
+	return tex2Dlod(Trail, float4((level.xy + u) / TRAIL_ATLAS, 0.0, 0.0)).rb;
 }
 
-float trailAt(float2 xy)
+float2 trailPair(float2 xy)
 {
-	float v = trailTap(xy, trailA);
+	float2 v = trailTap(xy, trailA);
 	[branch] if (trailBlend > 0.0)
 	{
 		v = lerp(v, trailTap(xy, trailB) * trailKeep, trailBlend);
@@ -142,14 +144,33 @@ float trailAt(float2 xy)
 	return v * trailOn;
 }
 
+float trailAt(float2 xy)
+{
+	return trailPair(xy).x;
+}
+
+float meltOf(float2 t)
+{
+	return saturate(t.y * MELT_GAIN);
+}
+
 float carveAt(float2 xy, float thick)
 {
-	return min(thick * trailAt(xy), thick - TRAIL_FLOOR);
+	float2 t = trailPair(xy);
+
+	return max(min(thick * t.x, thick - TRAIL_FLOOR), thick * meltOf(t));
+}
+
+float carveFrac(float2 xy)
+{
+	float2 t = trailPair(xy);
+
+	return max(t.x, meltOf(t));
 }
 
 float softTrail(float2 xy)
 {
-	return (trailAt(xy + SOFT_A) + trailAt(xy - SOFT_A) + trailAt(xy + SOFT_B) + trailAt(xy - SOFT_B)) * 0.25;
+	return (carveFrac(xy + SOFT_A) + carveFrac(xy - SOFT_A) + carveFrac(xy + SOFT_B) + carveFrac(xy - SOFT_B)) * 0.25;
 }
 
 float noiseSlice(float2 uv, float slice)
@@ -225,7 +246,8 @@ PS_OUT main(PS_IN i)
 
 	[branch] if (n.z < WALL_NZ)
 	{
-		clip(max(1.0 - trailAt(p.xy), TRAIL_FLOOR / SNOW_DEPTH) - a);
+		float2 t = trailPair(p.xy);
+		clip(min(max(1.0 - t.x, TRAIL_FLOOR / SNOW_DEPTH), 1.0 - meltOf(t)) - a);
 	}
 	else
 	{
@@ -234,7 +256,7 @@ PS_OUT main(PS_IN i)
 		float descent = -dot(v, face) / faceZ;
 		float rayLength = min(thick / max(descent, POM_MIN_SLOPE), POM_MAX_DISTANCE);
 		float3 dir = v * rayLength;
-		float trailPeak = max(trailAt(p.xy), max(trailAt(p.xy + dir.xy * 0.5), trailAt(p.xy + dir.xy)));
+		float trailPeak = max(carveFrac(p.xy), max(carveFrac(p.xy + dir.xy * 0.5), carveFrac(p.xy + dir.xy)));
 		[branch] if (trailPeak > TRAIL_PEAK_MIN)
 		{
 			float rayDepth = rayLength * max(descent, 0.0);
@@ -265,7 +287,10 @@ PS_OUT main(PS_IN i)
 			}
 
 			q = p + dir * s;
-			carve = trailAt(q.xy);
+			float2 t = trailPair(q.xy);
+			float melt = meltOf(t);
+			clip(thick * (1.0 - melt) - MELT_CLIP);
+			carve = max(t.x, melt);
 			float2 e = float2(GRAD_STEP, 0.0);
 			float2 g = float2(softTrail(q.xy + e.xy) - softTrail(q.xy - e.xy), softTrail(q.xy + e.yx) - softTrail(q.xy - e.yx));
 			nrm = normalize(n + float3(g * (thick / (2.0 * GRAD_STEP)), 0.0));

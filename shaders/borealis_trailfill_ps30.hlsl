@@ -28,7 +28,7 @@ float4 main(float2 vpos : VPOS) : COLOR
 	float parent = k + 1.0;
 	float2 parentOrigin = float2(fmod(parent, 2.0), floor(parent * 0.5)) * STRIDE + 1.0;
 	float2 u = (texel + 0.5) * 0.5;
-	float r = tex2Dlod(Source, float4((parentOrigin + frac(u / LEVEL) * LEVEL) / ATLAS, 0.0, 0.0)).r;
+	float2 rb = tex2Dlod(Source, float4((parentOrigin + frac(u / LEVEL) * LEVEL) / ATLAS, 0.0, 0.0)).rb;
 
-	return float4(r, 0.0, 0.0, 1.0);
+	return float4(rb.x, 0.0, rb.y, 1.0);
 }

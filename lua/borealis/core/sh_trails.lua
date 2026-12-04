@@ -17,14 +17,15 @@ local STRIDE = LEVEL + 2
 local ATLAS = STRIDE * 2
 local RECENTRE_STEP = 32
 local SCAN_HALF = LEVEL * TEXEL * 2
-local REFILL_INTERVAL = 1
+local REFILL_INTERVAL = 0.1
+local REFILL_QUANTUM = 1 / 512
 local CAPTURE_PAD = 4
 local STAMP_BLUR = 2
 local CAPTURE_HEIGHT = 4096
 local CANDIDATE_INTERVAL = 0.25
 local RESTAMP_INTERVAL = 1
 local GROUND_PAD = 10
-local CHANNELS = 2
+local CHANNELS = 3
 local SAMPLE_REACH, SAMPLE_BLEND = 732, 0.7
 local SEEN_MARGIN = 64
 
@@ -196,17 +197,27 @@ local function linearByte(dec)
 	return c
 end
 
-local nextRefill = 0
+local nextRefill, lastRefill = 0, nil
+local refillOwed = { 0, 0, 0 }
 
 local function refill()
 	local now = RealTime()
 	if now < nextRefill then return end
 	nextRefill = now + REFILL_INTERVAL
+	local dt = math.min(now - (lastRefill or now), 1)
+	lastRefill = now
 
-	local dec = { 0, 0, 0 }
+	local dec, any = { 0, 0, 0 }, false
 	for _, u in pairs(users) do
-		if not u.live then dec[u.channel] = linearByte(u.recover() * REFILL_INTERVAL) end
+		if not u.live then
+			local c = u.channel
+			local owed = refillOwed[c] + u.recover() * dt
+			dec[c] = owed >= REFILL_QUANTUM and linearByte(owed) or 0
+			refillOwed[c] = owed - toLinear(dec[c])
+			any = any or dec[c] > 0
+		end
 	end
+	if not any then return end
 
 	render.PushRenderTarget(trailRT)
 	render.SetViewPort(0, 0, ATLAS, ATLAS)
@@ -725,41 +736,98 @@ end
 
 local discs = {}
 local DISC_SIDES = 20
-local LEVEL_STEPS = 1023
-local levelBytes = {}
+local SHAPED_SIDES = 36
+local SHAPE_TERMS = { { 1, 0.08 }, { 2, 0.16 }, { 3, 0.11 }, { 5, 0.06 } }
+local SHAPE_POOL = 16
+local PROFILE_RINGS = 8
 
-local function levelByte(v)
-	local key = math.floor(v * LEVEL_STEPS + 0.5)
-	local b = levelBytes[key]
-	if not b then
-		b = linearByte(key / LEVEL_STEPS)
-		levelBytes[key] = b
-	end
+local DISC_MAT = CreateMaterial("borealis_trail_disc", "UnlitGeneric", {
+	["$basetexture"] = "color/white",
+	["$vertexcolor"] = 1,
+	["$nocull"] = 1,
+	["$ignorez"] = 1,
+})
 
-	return b
+local vpos = Vector()
+
+local function vertex(x, y, b)
+	vpos:SetUnpacked(x, y, 0)
+	mesh.Position(vpos)
+	mesh.Color(b, b, b, 255)
+	mesh.AdvanceVertex()
 end
 
-local function discPoly(cx, cy, r)
-	local poly = {}
-	for i = 1, DISC_SIDES do
-		local a = i / DISC_SIDES * math.pi * 2
-		poly[i] = { x = cx + math.cos(a) * r, y = cy + math.sin(a) * r }
+local function profileMesh(sides, radiusAt)
+	local dx, dy, bytes = {}, {}, {}
+	for i = 0, sides do
+		local a = i / sides * math.pi * 2
+		local f = radiusAt and radiusAt(a) or 1
+		dx[i], dy[i] = math.cos(a) * f, math.sin(a) * f
+	end
+	for k = 0, PROFILE_RINGS do
+		bytes[k] = linearByte(1 - (k / PROFILE_RINGS) ^ 2)
 	end
 
-	return poly
-end
-
-local function drawWrapped(i, px, py, r)
-	local ox, oy = levelX[i], levelY[i]
-	for sx = -1, 1 do
-		for sy = -1, 1 do
-			local cx, cy = px + sx * LEVEL, py + sy * LEVEL
-			if cx + r >= -1 and cx - r < LEVEL + 1 and cy + r >= -1 and cy - r < LEVEL + 1 then
-				surface.DrawPoly(discPoly(ox + cx, oy + cy, r))
+	local m = Mesh()
+	mesh.Begin(m, MATERIAL_TRIANGLES, sides * (2 * PROFILE_RINGS - 1))
+	for k = 1, PROFILE_RINGS do
+		local r0, r1 = (k - 1) / PROFILE_RINGS, k / PROFILE_RINGS
+		local b0, b1 = bytes[k - 1], bytes[k]
+		for i = 0, sides - 1 do
+			local ax, ay, bx, by = dx[i], dy[i], dx[i + 1], dy[i + 1]
+			if k == 1 then
+				vertex(0, 0, b0)
+				vertex(ax * r1, ay * r1, b1)
+				vertex(bx * r1, by * r1, b1)
+			else
+				vertex(ax * r0, ay * r0, b0)
+				vertex(ax * r1, ay * r1, b1)
+				vertex(bx * r1, by * r1, b1)
+				vertex(ax * r0, ay * r0, b0)
+				vertex(bx * r1, by * r1, b1)
+				vertex(bx * r0, by * r0, b0)
 			end
 		end
 	end
+	mesh.End()
+
+	return m
 end
+
+local circleMesh
+local shapeMeshes = {}
+
+local function lobedMesh()
+	local terms, total = {}, 1
+	for k, term in ipairs(SHAPE_TERMS) do
+		local amp = term[2] * (0.5 + math.random() * 0.5)
+		terms[k] = { term[1], amp, math.random() * math.pi * 2 }
+		total = total + amp
+	end
+
+	return profileMesh(SHAPED_SIDES, function(a)
+		local f = 1
+		for _, t in ipairs(terms) do
+			f = f + t[2] * math.sin(t[1] * a + t[3])
+		end
+
+		return f / total
+	end)
+end
+
+function trails.Shape()
+	local k = math.random(SHAPE_POOL)
+	shapeMeshes[k] = shapeMeshes[k] or lobedMesh()
+
+	return { mesh = shapeMeshes[k], angle = math.random() * 360, flip = math.random(2) == 1 and -1 or 1 }
+end
+
+local function gammaOf(v)
+	return v <= 0.0031308 and v * 12.92 or 1.055 * v ^ (1 / 2.4) - 0.055
+end
+
+local discMatrix = Matrix()
+local discPos, discAng, discScale, discColor = Vector(), Angle(), Vector(1, 1, 1), Vector()
 
 local function drawDisc(d, i)
 	local texel = levelTexel[i]
@@ -767,13 +835,31 @@ local function drawDisc(d, i)
 	if i > 1 and (d.live or r < 1) then return end
 	if X + r < winX[i] or X - r >= winX[i] + LEVEL or Y + r < winY[i] or Y - r >= winY[i] + LEVEL then return end
 
+	local shape = d.shape
+	local m = shape and shape.mesh or circleMesh
+	discColor:SetUnpacked(0, 0, 0)
+	discColor[d.channel] = gammaOf(d.v)
+	DISC_MAT:SetVector("$color", discColor)
+	render.SetMaterial(DISC_MAT)
+	discAng.y = shape and shape.angle or 0
+	discScale:SetUnpacked(r * (shape and shape.flip or 1), r, 1)
+
 	local px, py = X % LEVEL, Y % LEVEL
-	local rings = math.Clamp(math.ceil(r), 2, 12)
-	for k = 1, rings do
-		color[1], color[2], color[3] = 0, 0, 0
-		color[d.channel] = levelByte(d.v * k / rings)
-		surface.SetDrawColor(color[1], color[2], color[3], 255)
-		drawWrapped(i, px, py, r * math.sqrt(1 - (k - 1) / rings))
+	local ox, oy = levelX[i], levelY[i]
+	for sx = -1, 1 do
+		for sy = -1, 1 do
+			local cx, cy = px + sx * LEVEL, py + sy * LEVEL
+			if cx + r >= -1 and cx - r < LEVEL + 1 and cy + r >= -1 and cy - r < LEVEL + 1 then
+				discMatrix:Identity()
+				discPos:SetUnpacked(ox + cx, oy + cy, 0)
+				discMatrix:SetTranslation(discPos)
+				discMatrix:SetAngles(discAng)
+				discMatrix:Scale(discScale)
+				cam.PushModelMatrix(discMatrix)
+				m:Draw()
+				cam.PopModelMatrix()
+			end
+		end
 	end
 end
 
@@ -782,8 +868,8 @@ local function drawDiscs()
 
 	render.PushRenderTarget(trailRT)
 	render.SetViewPort(0, 0, ATLAS, ATLAS)
+	circleMesh = circleMesh or profileMesh(DISC_SIDES)
 	cam.Start2D()
-	draw.NoTexture()
 	render.OverrideBlend(true, BLEND_ONE, BLEND_ONE, BLENDFUNC_MAX, BLEND_ONE, BLEND_ONE, BLENDFUNC_MAX)
 	for i = 1, LEVELS do
 		local ox, oy = levelX[i], levelY[i]
@@ -799,11 +885,11 @@ local function drawDiscs()
 	discs = {}
 end
 
-function trails.Stamp(id, x, y, radius, depth)
+function trails.Stamp(id, x, y, radius, depth, shape)
 	local u = users[id]
 	if not u or not trailRT then return end
 
-	discs[#discs + 1] = { x = x, y = y, r = radius, v = math.Clamp(depth, 0, 1), channel = u.channel, live = u.live }
+	discs[#discs + 1] = { x = x, y = y, r = radius, v = math.Clamp(depth, 0, 1), channel = u.channel, live = u.live, shape = shape }
 end
 
 local function updateTrails()
