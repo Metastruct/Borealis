@@ -189,7 +189,7 @@ local function setDepthMats(ent, depthMats)
 end
 
 local function overridable(ent)
-	return ent:EntIndex() > 0 and ent.Draw == nil and not ent:IsPlayer() and not ent:IsWeapon()
+	return ent:EntIndex() > 0 and ent.Draw == nil and not ent:IsPlayer() and not ent:IsWeapon() and ent:GetClass() ~= "viewmodel"
 end
 
 local DEPTH_QUAD = CreateMaterial("borealis_opacity_depth_quad", "DepthWrite", {
