@@ -12,6 +12,7 @@ local TAU = math.pi * 2
 
 wind.HEADING = HEADING
 wind.X, wind.Y = math.cos(HEADING), math.sin(HEADING)
+wind.push_cvar = CreateConVar("sv_borealis_wind_push", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 stops storm wind from pushing unfrozen props and vehicles outside")
 
 local function amount(name)
 	return tod and tod.GetWeather and tod.GetWeather(name) or 0

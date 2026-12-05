@@ -1,5 +1,5 @@
 local wind = shaderpack.wind
-local ENABLED = CreateConVar("sv_borealis_wind_push", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 stops storm wind from pushing unfrozen props and vehicles outside")
+local ENABLED = wind.push_cvar
 
 local CALM, FULL = 0.9, 1.5
 local WIND_SPEED = 25

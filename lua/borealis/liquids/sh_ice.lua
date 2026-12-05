@@ -12,7 +12,10 @@ local SKY_SAMPLE_INSETS = { 0.5, 0.9 }
 local SKY_MIN_OPEN = 0.25
 local WATER_SURFACEPROPS = { water = true, slime = true, wade = true }
 local SURFACE, GRIP_SURFACE = "borealis_ice", "borealis_ice_grip"
+local ENABLED = CreateConVar("sv_borealis_ice", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 keeps water liquid in winter")
 local SLIPPERY = CreateConVar("sv_borealis_ice_slippery", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 makes frozen water as grippy as normal ground")
+ice.enabled_cvar = ENABLED
+ice.slippery_cvar = SLIPPERY
 
 physenv.AddSurfaceData([[
 "borealis_ice"
@@ -38,6 +41,21 @@ function ice.Winter()
 	local month = tonumber(os.date("%m")) or 0
 
 	return month >= 12 or month <= 2
+end
+
+function ice.Active()
+	return ENABLED:GetBool() and ice.Winter()
+end
+
+if CLIENT then
+	local enabled = ENABLED:GetBool()
+	timer.Create("borealis_ice", 0.5, 0, function()
+		local now = ENABLED:GetBool()
+		if now == enabled then return end
+
+		enabled = now
+		cvars.OnConVarChanged(ENABLED:GetName(), now and "0" or "1", now and "1" or "0")
+	end)
 end
 
 function ice.Freezes(model, name)
@@ -391,7 +409,7 @@ if CLIENT then
 		if depth or skybox or skybox3d or not shaderpack.ViewAllowed() then return end
 
 		local water = shaderpack.surfacewater
-		if water and water.active or not ice.Winter() then return end
+		if water and water.active or not ice.Active() then return end
 
 		if not cheapMeshes then buildCheapMeshes() end
 		if #cheapMeshes == 0 then return end
@@ -443,7 +461,7 @@ local function spawn()
 		e:Remove()
 	end
 
-	if not ice.Winter() then return end
+	if not ice.Active() then return end
 
 	for i in ipairs(ice.Bodies()) do
 		local e = ents.Create(CLASS)
@@ -459,3 +477,4 @@ ice.Spawn = spawn
 hook.Add("InitPostEntity", "borealis_ice", spawn)
 hook.Add("PostCleanupMap", "borealis_ice", spawn)
 cvars.AddChangeCallback("sv_borealis_ice_slippery", spawn, "borealis_ice")
+cvars.AddChangeCallback("sv_borealis_ice", spawn, "borealis_ice")

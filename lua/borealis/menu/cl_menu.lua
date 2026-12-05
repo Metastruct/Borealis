@@ -116,7 +116,6 @@ local EFFECT_GROUPS = {
 			{ "borealis_sharpen_strength", "Strength", "Set sharpening strength", slider = { 0, 1, 2 } },
 		} },
 		{ "borealis_grade", "Colour grading", "Tint the picture by time of day" },
-		{ "sv_tod_day_length", "Day length", "Set how long a day lasts for all players", slider = { 1 / 6, 24, 2 }, log = true, server = "daylength", format = function(hours) return dayLabel(hours * 3600) end },
 	} },
 }
 
@@ -569,12 +568,16 @@ function TOGGLE:Setup(label, convar, help)
 	return self
 end
 
+function TOGGLE:IsLive()
+	return self.Master or GetConVar("borealis_enabled"):GetBool() and (not self.Parent or self.Parent:GetBool())
+end
+
 function TOGGLE:Paint(w, h)
 	local on = self.ConVar:GetBool()
-	local live = self.Master or GetConVar("borealis_enabled"):GetBool() and (not self.Parent or self.Parent:GetBool())
+	local live = not self.Locked and self:IsLive()
 	local C = self.Grouped and GROUP or COL
 
-	if self:IsHovered() and ready() then rect(0, 0, w, h, C.hover) end
+	if self:IsHovered() and not self.Locked and ready() then rect(0, 0, w, h, C.hover) end
 
 	local font = self.Master and FONT.med or FONT.body
 	local state = on and "ON" or "OFF"
@@ -597,8 +600,14 @@ function TOGGLE:Paint(w, h)
 end
 
 function TOGGLE:DoClick()
+	if self.Locked then return end
+
 	playUI(SOUND.click, CLICK_VOLUME)
-	RunConsoleCommand(self.ConVar:GetName(), self.ConVar:GetBool() and "0" or "1")
+	if self.OnToggle then
+		self:OnToggle(not self.ConVar:GetBool())
+	else
+		RunConsoleCommand(self.ConVar:GetName(), self.ConVar:GetBool() and "0" or "1")
+	end
 end
 
 vgui.Register("BorealisToggle", TOGGLE, "DButton")
@@ -646,7 +655,7 @@ function SLIDER:Pick()
 end
 
 function SLIDER:OnMousePressed(code)
-	if code ~= MOUSE_LEFT then return end
+	if code ~= MOUSE_LEFT or self.Locked then return end
 	self.Dragging = true
 	self.Step = nil
 	self:MouseCapture(true)
@@ -672,12 +681,16 @@ function SLIDER:Think()
 	if self.Dragging then self:Pick() end
 end
 
+function SLIDER:IsLive()
+	return not self.Parent or GetConVar("borealis_enabled"):GetBool() and self.Parent:GetBool()
+end
+
 function SLIDER:Paint(w, h)
 	local value = self:GetValue()
 	local frac = self:Frac(value)
 	local picking = self.Picked ~= nil
-	local hovered = self:IsHovered() or picking
-	local live = not self.Parent or GetConVar("borealis_enabled"):GetBool() and self.Parent:GetBool()
+	local hovered = self:IsHovered() and not self.Locked or picking
+	local live = not self.Locked and self:IsLive()
 	local C = self.Grouped and GROUP or COL
 
 	say(self.Label, FONT.body, 0, 0, hovered and C.bright or live and C.mid or C.dim)
@@ -1055,7 +1068,8 @@ local function buildStatus(tab, w, h)
 	function tab:Paint()
 		local mode = tod.GetMode()
 		local cycle = currentCycle()
-		section(0, 0, lw, "TIME", MODE_NAMES[mode] or "OFFLINE", mode == 1 and COL.mid or COL.amber)
+		local enabled = tod.Enabled()
+		section(0, 0, lw, "TIME", enabled and MODE_NAMES[mode] or "OFF", enabled and mode == 1 and COL.mid or COL.amber)
 		local cw = say(clock(cycle), FONT.huge, 0, clockY, COL.bright)
 		local ix = cw + px(20)
 		local capY = clockY + H.huge * 0.24 - H.small * 0.24
@@ -1160,7 +1174,7 @@ local function buildEffects(tab, w, h)
 	local benchW = px(190)
 
 	local master = vgui.Create("BorealisToggle", tab)
-	master:Setup("Borealis", GetConVar("borealis_enabled"), "Switch all effects on or off")
+	master:Setup("Visual effects", GetConVar("borealis_enabled"), "Switch all visual effects on or off for you")
 	master.Master = true
 	master:SetPos(0, 0)
 	master:SetSize(w - benchW * 2 - gap * 2, masterH)
@@ -1168,7 +1182,7 @@ local function buildEffects(tab, w, h)
 	local names = { "borealis_enabled" }
 	for _, group in ipairs(EFFECT_GROUPS) do
 		for _, entry in ipairs(group[2]) do
-			if not entry.server then names[#names + 1] = entry[1] end
+			names[#names + 1] = entry[1]
 			for _, child in ipairs(entry.children or {}) do
 				names[#names + 1] = child[1]
 			end
@@ -1225,7 +1239,7 @@ local function buildEffects(tab, w, h)
 		local items, convars = {}, {}
 		for _, entry in ipairs(group[2]) do
 			local convar = GetConVar(entry[1])
-			if convar and (not entry.show or entry.show()) and (not entry.server or isAdmin()) then
+			if convar and (not entry.show or entry.show()) then
 				local children = {}
 				for _, child in ipairs(entry.children or {}) do
 					local childVar = GetConVar(child[1])
@@ -1278,11 +1292,6 @@ local function buildEffects(tab, w, h)
 			if entry.slider then
 				local slider = vgui.Create("BorealisSlider", pane)
 				slider:Setup(entry[2], entry.slider[1], entry.slider[2], entry.slider[3], item.convar, entry[3])
-				slider.Log = entry.log
-				slider.Format = entry.format
-				if entry.server then
-					slider.OnCommit = function(_, value) control(entry.server, tostring(value)) end
-				end
 				slider:SetPos(x + px(6), y + px(4))
 				slider:SetSize(colW - px(12), sliderH)
 				y = y + sliderStep
@@ -1348,6 +1357,103 @@ local function buildEffects(tab, w, h)
 
 	function tab:Paint()
 		rect(railW + math.floor(gap / 2), top, 1, h - top, COL.line)
+	end
+end
+
+local function serverToggle(convar)
+	return function(_, on) control("toggle", convar:GetName() .. (on and " 1" or " 0")) end
+end
+
+local function alwaysLive()
+	return true
+end
+
+local function buildWorld(tab, w, h)
+	if not tod then
+		function tab:Paint()
+			say("TIME OF DAY IS NOT LOADED", FONT.med, w / 2, h / 2, COL.danger, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+		end
+		return
+	end
+
+	local admin = isAdmin()
+	local gap = px(24)
+	local masterH = px(40)
+	local rowH = px(26)
+	local indent = px(22)
+	local sliderH = H.body + px(20)
+	local headH = H.small + px(14)
+	local top = masterH + px(22)
+	local colW = math.floor((w - gap) / 2)
+	local rx = colW + gap
+	local bodyY = top + headH
+
+	local function lock(panel)
+		if admin then return panel end
+
+		panel.Locked = true
+		panel.BorealisHelp = nil
+		panel:SetCursor("arrow")
+
+		return panel
+	end
+
+	local function toggle(convar, label, help, x, y, width)
+		local row = vgui.Create("BorealisToggle", tab)
+		row:Setup(label, convar, help)
+		row.OnToggle = serverToggle(convar)
+		row.IsLive = alwaysLive
+		row:SetPos(x, y)
+		row:SetSize(width, rowH)
+
+		return lock(row)
+	end
+
+	local master = toggle(tod.enabled_cvar, "Day and night cycle", "Switch the day and night cycle on or off for all players", 0, 0, w)
+	master.Master = true
+	master:SetTall(masterH)
+
+	local length = vgui.Create("BorealisSlider", tab)
+	length:Setup("Day length", 1 / 6, 24, 2, tod.day_length_cvar, "Set how long a day lasts for all players")
+	length.Log = true
+	length.Format = function(hours) return dayLabel(hours * 3600) end
+	length.OnCommit = function(_, value) control("daylength", tostring(value)) end
+	length.IsLive = function() return tod.Enabled() end
+	length:SetPos(px(6), bodyY + px(4))
+	length:SetSize(colW - px(12), sliderH)
+	lock(length)
+
+	local weatherY = bodyY + sliderH + px(34)
+	local wind = shaderpack.wind and shaderpack.wind.push_cvar
+	if wind then
+		toggle(wind, "Wind push", "Let storm wind blow props and vehicles around", 0, weatherY + headH, colW)
+	end
+
+	local ice = shaderpack.ice
+	local branch
+	if ice then
+		local parent = toggle(ice.enabled_cvar, "Ice", "Freeze open water in winter", rx, bodyY, colW)
+		parent.Grouped = true
+
+		local child = toggle(ice.slippery_cvar, "Slippery", "Make ice slippery", rx + indent, bodyY + rowH, colW - indent)
+		child.Grouped = true
+		child.IsLive = function() return ice.enabled_cvar:GetBool() end
+
+		branch = { from = bodyY + rowH - px(4), stub = bodyY + rowH + math.floor(rowH / 2), h = rowH * 2 + px(4) }
+	end
+
+	function tab:Paint()
+		section(0, top, colW, "TIME", not tod.Enabled() and "CYCLE OFF" or nil, COL.amber)
+		if wind then section(0, weatherY, colW, "WEATHER") end
+		if branch then
+			section(rx, top, colW, "WINTER")
+			local t = px(2)
+			local bx = rx + px(10)
+			rect(rx, bodyY, colW, branch.h, GROUP.fill)
+			rect(bx, branch.from, t, branch.stub - branch.from + t, GROUP.line)
+			rect(bx, branch.stub, rx + indent - px(2) - bx, t, GROUP.line)
+		end
+		if not admin then say("ONLY ADMINS CAN CHANGE THESE SETTINGS", FONT.small, 0, h - H.small, COL.amber) end
 	end
 end
 
@@ -1465,6 +1571,7 @@ end
 local TABS = {
 	{ "status", "Status", buildStatus },
 	{ "effects", "Effects", buildEffects },
+	{ "world", "World", buildWorld },
 	{ "credits", "Credits", buildCredits },
 }
 

@@ -18,6 +18,7 @@ resource.AddFile("sound/borealis/menu/detent.wav")
 resource.AddFile("sound/borealis/menu/release.wav")
 
 local SEASONS = { [""] = true, summer = true, autumn = true, winter = true }
+local SERVER_TOGGLES = { sv_tod_enabled = true, sv_borealis_wind_push = true, sv_borealis_ice = true, sv_borealis_ice_slippery = true }
 
 local ACTIONS = {
 	time = function(arg, reason)
@@ -33,6 +34,14 @@ local ACTIONS = {
 	daylength = function(arg, reason)
 		local hours = tonumber(arg)
 		if hours then tod.SetDayLength(hours, reason) end
+	end,
+	toggle = function(arg, reason)
+		local name, value = arg:match("^(%S+) ([01])$")
+		local convar = SERVER_TOGGLES[name] and GetConVar(name)
+		if not convar then return end
+
+		print(string.format("%s %s: %s", name, value, reason))
+		convar:SetBool(value == "1")
 	end,
 	weather = function(arg, reason)
 		local name, intensity = arg:match("^(%S*)%s*(%S*)$")

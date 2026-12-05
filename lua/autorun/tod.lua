@@ -1535,6 +1535,17 @@ cvars.AddChangeCallback("sv_tod_enabled", function()
 	tod.UpdateClientLightmaps()
 end, "tod")
 
+if CLIENT then
+	local enabled = true
+	timer.Create("tod_enabled", 0.5, 0, function()
+		local now = tod.Enabled()
+		if now == enabled then return end
+
+		enabled = now
+		cvars.OnConVarChanged("sv_tod_enabled", now and "0" or "1", now and "1" or "0")
+	end)
+end
+
 include("tod/default_cycle.lua")
 
 if SERVER then

@@ -529,7 +529,7 @@ end
 local winterRemoved = false
 
 local function freeze()
-	frozen = not winterRemoved and shaderpack.ice ~= nil and shaderpack.ice.Winter()
+	frozen = not winterRemoved and shaderpack.ice ~= nil and shaderpack.ice.Active()
 	if frozen then
 		wet, pool = 0, 0
 	end
@@ -555,6 +555,7 @@ end
 
 shaderpack.Toggle("borealis_wetness", ENABLED, { PS, VS }, start, stop, { NOISE })()
 shaderpack.AfterWorld("borealis_wetness", freeze)
+cvars.AddChangeCallback("sv_borealis_ice", freeze, "borealis_wetness")
 
 hook.Add("TOD_WinterRemoved", "borealis_wetness", function()
 	winterRemoved = true

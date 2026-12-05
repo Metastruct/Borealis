@@ -64,7 +64,7 @@ local function readSurfaceWaterBrushes()
 	end
 
 	local ice = shaderpack.ice
-	local winter = ice and ice.Winter()
+	local winter = ice and ice.Active()
 	local skyboxPVS = vis and shaderpack.skybox3d and shaderpack.skybox3d.Camera() and bspdata.SkyboxPVS()
 	local groups = {}
 	for _, face in ipairs(bspdata.WaterFaces(true)) do
@@ -1018,4 +1018,6 @@ local function start()
 	surfacewater.active = true
 end
 
-shaderpack.AfterWorld("borealis_water", shaderpack.Toggle("borealis_water", WATER_ENABLED, SHADERS, start, stop, { NOISE }))
+local applyWater = shaderpack.Toggle("borealis_water", WATER_ENABLED, SHADERS, start, stop, { NOISE })
+shaderpack.AfterWorld("borealis_water", applyWater)
+cvars.AddChangeCallback("sv_borealis_ice", applyWater, "borealis_water")
