@@ -126,7 +126,7 @@ Sky faces write no depth, so anything drawn after the world shows through them. 
 
 ### cl_bench
 
-`borealis_shaderpack_bench` Needs `fps_max 0` and vsync off. Literally the benchmark of the shaderpack.
+`borealis_shaderpack_bench` Needs `fps_max 0` and vsync off. Literally the benchmark of the shaderpack. For each weather, time of day and view it measures the whole frame, then wraps every Borealis and tod hook, depth slice effect and skybox hook and times each one alone, with the GPU drained before and after (4x4 `render.CapturePixels`). Nested calls are subtracted from their caller and the slice capture gets its own row. The engine depth pass fires no Lua hook and is not counted. State is published on `shaderpack.bench` with the `BorealisBench` hook; `menu/cl_bench_hud.lua` shows progress, refusals and results on a monitor at the top of the screen, and its Copy key puts the text table on the clipboard. The screen shader stays off while measuring.
 
 ### Menu
 

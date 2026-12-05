@@ -257,7 +257,13 @@ local function outline(x, y, w, h, col)
 	surface.DrawOutlinedRect(math.floor(x), math.floor(y), math.floor(w), math.floor(h))
 end
 
-local tty = { start = 0, used = 0 }
+local menuTTY = { start = 0, used = 0 }
+local tty = menuTTY
+
+local function useTTY(state)
+	tty = state
+	tty.used = 0
+end
 
 local function budget()
 	return (RealTime() - tty.start) * TTY_CPS - tty.used
@@ -1739,7 +1745,7 @@ function FRAME:Init()
 	off:SetSize(offW, keyH)
 
 	self:SetTab(self.Tabs[menu.LastTab] and menu.LastTab or tabs[1][1])
-	tty.start = self.Opened + 0.32
+	menuTTY.start = self.Opened + 0.32
 
 	reportOpen(true)
 
@@ -1757,7 +1763,7 @@ end
 
 function FRAME:SetTab(id)
 	if self.Active ~= id then
-		tty.start = RealTime() + 0.04
+		menuTTY.start = RealTime() + 0.04
 		if self.Active then playUI(SOUND.tab, TAB_VOLUME) end
 	end
 	self.Active = id
@@ -1796,7 +1802,7 @@ function FRAME:Think()
 	local overlay = updating and self.LightmapNotice or self.Pending and self.SeasonPrompt or nil
 	if overlay ~= self.Overlay then
 		self.Overlay = overlay
-		tty.start = RealTime() + 0.04
+		menuTTY.start = RealTime() + 0.04
 		self.LightmapNotice:SetVisible(overlay == self.LightmapNotice)
 		self.SeasonPrompt:SetVisible(overlay == self.SeasonPrompt)
 		for id, tab in pairs(self.Tabs) do
@@ -2026,7 +2032,7 @@ local function underlay()
 end
 
 function FRAME:Paint(w, h)
-	tty.used = 0
+	useTTY(menuTTY)
 	local fade = self:Fade()
 	self.Underlay = fade < 1 and fade or nil
 	if self.Underlay then
@@ -2040,27 +2046,30 @@ end
 
 local setConstant = shaderpack.SetConstant
 
+local function screenPass(panel, sx, sy, sw, sh, p)
+	if not shaderReady() then return end
+
+	if p >= 1 then
+		rect(sx, sy, sw, sh, BLACK)
+		return
+	end
+
+	local x, y = panel:LocalToScreen(sx, sy)
+	render.UpdateScreenEffectTexture()
+	MAT:SetTexture("$basetexture", render.GetScreenEffectTexture())
+	setConstant(MAT, "$c0", x, y, sw, sh)
+	setConstant(MAT, "$c1", 1 / ScrW(), 1 / ScrH(), RealTime() % 1000)
+	setConstant(MAT, "$c2", 0.45, 0.18, 0.6, 0.012)
+	setConstant(MAT, "$c3", p)
+
+	surface.SetMaterial(MAT)
+	surface.SetDrawColor(255, 255, 255)
+	surface.DrawTexturedRect(sx, sy, sw, sh)
+end
+
 function FRAME:PaintOver(w, h)
 	local sx, sy, sw, sh = self.ScreenX, self.ScreenY, self.ScreenW, self.ScreenH
-	local p = self:Power()
-
-	if shaderReady() then
-		if p < 1 then
-			local x, y = self:LocalToScreen(sx, sy)
-			render.UpdateScreenEffectTexture()
-			MAT:SetTexture("$basetexture", render.GetScreenEffectTexture())
-			setConstant(MAT, "$c0", x, y, sw, sh)
-			setConstant(MAT, "$c1", 1 / ScrW(), 1 / ScrH(), RealTime() % 1000)
-			setConstant(MAT, "$c2", 0.45, 0.18, 0.6, 0.012)
-			setConstant(MAT, "$c3", p)
-
-			surface.SetMaterial(MAT)
-			surface.SetDrawColor(255, 255, 255)
-			surface.DrawTexturedRect(sx, sy, sw, sh)
-		else
-			rect(sx, sy, sw, sh, BLACK)
-		end
-	end
+	screenPass(self, sx, sy, sw, sh, self:Power())
 
 	if self.Underlay then
 		local _, mat = underlay()
@@ -2088,8 +2097,27 @@ end
 
 vgui.Register("BorealisMenu", FRAME, "EditablePanel")
 
+menu.labels = {}
+for _, group in ipairs(EFFECT_GROUPS) do
+	for _, entry in ipairs(group[2]) do
+		menu.labels[entry[1]] = entry[2]
+		for _, child in ipairs(entry.children or {}) do
+			menu.labels[child[1]] = child[2]
+		end
+	end
+end
+
+menu.ui = {
+	COL = COL, GROUP = GROUP, CASE = CASE, FONT = FONT, H = H, SOUND = SOUND, GRADIENT = GRADIENT, SEGMENTS = SEGMENTS,
+	CLICK_VOLUME = CLICK_VOLUME, ON_VOLUME = ON_VOLUME, OFF_VOLUME = OFF_VOLUME,
+	px = px, mix = mix, rect = rect, outline = outline, text = text, say = say, reveal = reveal, ready = ready,
+	section = section, leader = leader, playUI = playUI, bevel = bevel, engrave = engrave,
+	screenPass = screenPass, useTTY = useTTY,
+}
+
 function menu.Open()
 	if IsValid(menu.Frame) then menu.Frame:Remove() end
+	if IsValid(menu.BenchHUD) then menu.BenchHUD:Remove() end
 
 	menu.Frame = vgui.Create("BorealisMenu")
 	hook.Add("OnPauseMenuShow", TAG, function()

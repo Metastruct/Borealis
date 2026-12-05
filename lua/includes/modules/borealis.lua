@@ -43,6 +43,7 @@ local FILES = {
 	"core/cl_bench",
 	"menu/cl_credits",
 	"menu/cl_menu",
+	"menu/cl_bench_hud",
 	"menu/sv_menu",
 }
 
