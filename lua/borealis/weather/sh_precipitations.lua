@@ -5,10 +5,12 @@ local SNOW_PS, SNOW_VS = "borealis_snow_ps30", "borealis_snow_vs30"
 local SHADERS = { VS, SPLASH_PS, DROP_VS, DROP_PS, SNOW_VS, SNOW_PS }
 
 local RAIN_LOOP = "borealis/weather/rain_loop.wav"
+local WIND_LOOP = "borealis/weather/wind_loop.wav"
 
 if SERVER then
 	shaderpack.AddResources(SHADERS)
 	resource.AddFile("sound/" .. RAIN_LOOP)
+	resource.AddFile("sound/" .. WIND_LOOP)
 
 	return
 end
@@ -818,7 +820,7 @@ do
 	local THUNDER_GAIN = 2.5
 
 	local WIND = {
-		BED = "ambient/wind/wind_gusty1.wav",
+		BED = file.Exists("sound/" .. WIND_LOOP, "GAME") and WIND_LOOP or "ambient/wind/wind_gusty1.wav",
 		GUSTS = {
 			"ambient/wind/wind_gust_2.wav", "ambient/wind/wind_gust_8.wav", "ambient/wind/wind_gust_10.wav",
 			"ambient/wind/windgust.wav",
