@@ -1,7 +1,7 @@
 local NOISE = "shaderpack/procsky/fognoise"
 
 if SERVER then
-	shaderpack.AddResources({ "borealis_water_vs30", "borealis_water_ps30", "borealis_underwater_ps30", "borealis_water_skyfill_ps30", "borealis_water_sun_ps30", "borealis_waterdepth_ps30", "borealis_wakesim_ps30" }, { NOISE })
+	shaderpack.AddResources({ "borealis_water_vs30", "borealis_water_ps30", "borealis_underwater_ps30", "borealis_water_skyfill_ps30", "borealis_water_sun_ps30", "borealis_waterdepth_ps30", "borealis_wakesim_ps30", "borealis_waterwall_ps30" }, { NOISE })
 
 	return
 end
@@ -66,10 +66,9 @@ local function readSurfaceWaterBrushes()
 	local ice = shaderpack.ice
 	local winter = ice and ice.Active()
 	local skyboxPVS = vis and shaderpack.skybox3d and shaderpack.skybox3d.Camera() and bspdata.SkyboxPVS()
-	local groups = {}
-	for _, face in ipairs(bspdata.WaterFaces(true)) do
+	local groups, walls = {}, {}
+	for _, face in ipairs(bspdata.WaterFaces(true, true)) do
 		local name = face.name
-		local frozen = winter and ice.FaceFreezes(face) or false
 		local sky = false
 		if skyboxPVS and face.model == 0 then
 			for cluster in pairs(face.clusters) do
@@ -80,6 +79,13 @@ local function readSurfaceWaterBrushes()
 			end
 		end
 
+		if face.wall then
+			face.sky = sky
+			walls[#walls + 1] = face
+			continue
+		end
+
+		local frozen = winter and ice.FaceFreezes(face) or false
 		local key = string.format("%s|%.5f|%.5f|%.5f|%.5f|%d|%s|%s", bodyKey(name), face.su, face.ou, face.sv, face.ov, math.Round(face.dist), tostring(frozen), tostring(sky))
 		local g = groups[key]
 		if not g then
@@ -93,15 +99,13 @@ local function readSurfaceWaterBrushes()
 			g.clusters[cluster] = true
 		end
 
-		local poly, t = face.poly, g.verts
-		for n = 2, #poly - 1 do
-			t[#t + 1] = poly[1]
-			t[#t + 1] = poly[n]
-			t[#t + 1] = poly[n + 1]
+		local t = g.verts
+		for _, v in ipairs(face.tris) do
+			t[#t + 1] = v
 		end
 	end
 
-	return groups, visibleClusters
+	return groups, visibleClusters, walls
 end
 
 local function getWaterBrushEntity(mi)
@@ -178,14 +182,17 @@ local function prepareWaterBodyMaterials(matNames)
 	return fogEnd
 end
 
-local SURF_MAT, DEPTH_MAT
-local meshes = {}
+local SURF_MAT, WALL_MAT, DEPTH_MAT
+local surfaceMats = {}
+local meshes, walls = {}, {}
 local visibleClusters = function() end
 
 local function removeMeshes()
-	for k, m in pairs(meshes) do
-		if m.mesh then m.mesh:Destroy() end
-		meshes[k] = nil
+	for _, t in ipairs({ meshes, walls }) do
+		for k, m in pairs(t) do
+			if m.mesh then m.mesh:Destroy() end
+			t[k] = nil
+		end
 	end
 end
 
@@ -254,10 +261,18 @@ local function writeBodyMesh(g, ent)
 	local lights = g.lights
 	local flat = not lights and bodyLight(g, ent)
 	local skybox3d = g.sky and shaderpack.skybox3d
+	local wx0, wy0, wz0, wx1, wy1, wz1 = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
 	for i, v in ipairs(g.verts) do
 		if ent then v = ent:LocalToWorld(v) end
 		local light = flat or lights[i]
-		mesh.Position(skybox3d and skybox3d.ToWorldVector(v) or v)
+		if skybox3d then
+			local w = skybox3d.ToWorldVector(v)
+			mesh.Position(w)
+			wx0, wy0, wz0 = math.min(wx0, w.x), math.min(wy0, w.y), math.min(wz0, w.z)
+			wx1, wy1, wz1 = math.max(wx1, w.x), math.max(wy1, w.y), math.max(wz1, w.z)
+		else
+			mesh.Position(v)
+		end
 		mesh.TexCoord(0, 0, 0)
 		mesh.Color(murkByte, light[1], light[2], light[3])
 		mesh.AdvanceVertex()
@@ -268,8 +283,42 @@ local function writeBodyMesh(g, ent)
 	mesh.End()
 	g.mesh = msh
 	g.minX, g.minY, g.maxX, g.maxY, g.surfaceZ = minX, minY, maxX, maxY, maxZ
+	g.worldBox = skybox3d and { wx0, wy0, wz0, wx1, wy1, wz1 } or nil
 	g.center = nil
 	g.openness = bodyOpenness(g)
+end
+
+local function writeWallMesh(w, ent)
+	if w.mesh then w.mesh:Destroy() end
+
+	local msh = Mesh(SURF_MAT)
+	mesh.Begin(msh, MATERIAL_TRIANGLES, #w.verts / 3)
+	local murkByte = math.floor(w.parent.murk / MURK_MAX * 255 + 0.5)
+	local light = bodyLight(w, ent)
+	local skybox3d = w.sky and shaderpack.skybox3d
+	local angles = ent and ent:GetAngles()
+	local wx0, wy0, wz0, wx1, wy1, wz1 = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
+	for i, v in ipairs(w.verts) do
+		local n = w.normals[i]
+		if ent then
+			v = ent:LocalToWorld(v)
+			n = Vector(n)
+			n:Rotate(angles)
+		end
+		if skybox3d then
+			v = skybox3d.ToWorldVector(v)
+			wx0, wy0, wz0 = math.min(wx0, v.x), math.min(wy0, v.y), math.min(wz0, v.z)
+			wx1, wy1, wz1 = math.max(wx1, v.x), math.max(wy1, v.y), math.max(wz1, v.z)
+		end
+		mesh.Position(v)
+		mesh.TexCoord(0, math.atan2(n.y, n.x), n.z)
+		mesh.Color(murkByte, light[1], light[2], light[3])
+		mesh.AdvanceVertex()
+	end
+
+	mesh.End()
+	w.mesh = msh
+	w.worldBox = skybox3d and { wx0, wy0, wz0, wx1, wy1, wz1 } or nil
 end
 
 local WATER_SURFACEPROPS = { water = true, slime = true, wade = true }
@@ -285,9 +334,10 @@ local function buildMeshes()
 
 	if not SURF_MAT then return end
 
-	local groups, visibility = readSurfaceWaterBrushes()
+	local groups, visibility, wallFaces = readSurfaceWaterBrushes()
 	visibleClusters = visibility or function() end
 
+	local byMaterial = {}
 	for key, g in pairs(groups) do
 		if #g.verts >= 3 then
 			local nonWater = not isWaterMaterial(g.materials[1])
@@ -303,31 +353,74 @@ local function buildMeshes()
 			if g.frozen then body.verts, body.lights = shaderpack.ice.Bake(g.verts) end
 			if g.model == 0 then writeBodyMesh(body) end
 			meshes[key] = body
+
+			if not nonWater then
+				for _, name in ipairs(g.materials) do
+					byMaterial[name] = byMaterial[name] or {}
+					table.insert(byMaterial[name], body)
+				end
+			end
 		end
+	end
+
+	for _, face in ipairs(wallFaces or {}) do
+		local top = -math.huge
+		for _, v in ipairs(face.tris) do top = math.max(top, v.z) end
+
+		local parent, gap = nil, math.huge
+		for _, body in ipairs(byMaterial[face.name] or {}) do
+			if body.model == face.model and body.sky == face.sky then
+				local d = math.abs((body.surfaceZ or top) - top)
+				if d < gap then parent, gap = body, d end
+			end
+		end
+
+		if parent and #face.tris >= 3 then
+			local w = walls[parent]
+			if not w then
+				w = { parent = parent, model = parent.model, sky = parent.sky, verts = {}, normals = {}, clusters = {} }
+				walls[parent] = w
+			end
+
+			for cluster in pairs(face.clusters) do w.clusters[cluster] = true end
+			for _, v in ipairs(face.tris) do
+				w.verts[#w.verts + 1] = v
+				w.normals[#w.normals + 1] = face.normal
+			end
+		end
+	end
+
+	for _, w in pairs(walls) do
+		if w.model == 0 then writeWallMesh(w) end
 	end
 end
 
 local ENTITY_LOOKUP_INTERVAL = 1
 
+local function updateEntityBody(g, write, now)
+	if not IsValid(g.ent) and (not g.lookupAt or now - g.lookupAt > ENTITY_LOOKUP_INTERVAL) then
+		g.lookupAt = now
+		g.ent = getWaterBrushEntity(g.model)
+	end
+
+	local ent = g.ent
+	g.hidden = not IsValid(ent) or ent:IsDormant()
+	if g.hidden then return end
+
+	local pos, ang = ent:GetPos(), ent:GetAngles()
+	if not g.mesh or pos ~= g.pos or ang ~= g.ang then
+		g.pos, g.ang = pos, ang
+		write(g, ent)
+	end
+end
+
 local function updateEntityBodies()
 	local now = RealTime()
 	for _, g in pairs(meshes) do
-		if g.model == 0 then continue end
-
-		if not IsValid(g.ent) and (not g.lookupAt or now - g.lookupAt > ENTITY_LOOKUP_INTERVAL) then
-			g.lookupAt = now
-			g.ent = getWaterBrushEntity(g.model)
-		end
-
-		local ent = g.ent
-		g.hidden = not IsValid(ent) or ent:IsDormant()
-		if g.hidden then continue end
-
-		local pos, ang = ent:GetPos(), ent:GetAngles()
-		if not g.mesh or pos ~= g.pos or ang ~= g.ang then
-			g.pos, g.ang = pos, ang
-			writeBodyMesh(g, ent)
-		end
+		if g.model ~= 0 then updateEntityBody(g, writeBodyMesh, now) end
+	end
+	for _, w in pairs(walls) do
+		if w.model ~= 0 then updateEntityBody(w, writeWallMesh, now) end
 	end
 end
 
@@ -347,7 +440,7 @@ local UNDER_MAT
 local SKY_MAT
 local SUN_MAT
 
-local SHADERS = { "borealis_water_vs30", "borealis_water_ps30", "borealis_underwater_ps30", "borealis_water_skyfill_ps30", "borealis_water_sun_ps30", "borealis_wakesim_ps30", "borealis_passthrough_vs30" }
+local SHADERS = { "borealis_water_vs30", "borealis_water_ps30", "borealis_underwater_ps30", "borealis_water_skyfill_ps30", "borealis_water_sun_ps30", "borealis_wakesim_ps30", "borealis_passthrough_vs30", "borealis_waterwall_ps30" }
 local materialSerial = 0
 
 local function initialize()
@@ -406,6 +499,22 @@ local function initialize()
 		["$c2_x"] = 0, ["$c2_y"] = 0, ["$c2_z"] = 0, ["$c2_w"] = 0,
 		["$c3_x"] = 0, ["$c3_y"] = 0, ["$c3_z"] = 0, ["$c3_w"] = 0,
 	}, "screenspace_general_8tex")
+
+	WALL_MAT = CreateShaderMaterial("water_wall_" .. suffix, {
+		["$pixshader"] = "borealis_waterwall_ps30",
+		["$vertexshader"] = vs,
+		["$alpha_blend"] = 0,
+		["$writealpha"] = 1,
+		["$linearread_texture1"] = 1,
+		["$linearread_texture2"] = 1,
+		["$linearread_texture4"] = 1,
+		["$linearread_texture6"] = 1,
+		["$c0_x"] = 0, ["$c0_y"] = 0, ["$c0_z"] = 0, ["$c0_w"] = 0,
+		["$c1_x"] = 0, ["$c1_y"] = 0, ["$c1_z"] = 0, ["$c1_w"] = 0,
+		["$c2_x"] = 0, ["$c2_y"] = 0, ["$c2_z"] = 0, ["$c2_w"] = 0,
+		["$c3_x"] = 0, ["$c3_y"] = 0, ["$c3_z"] = 0, ["$c3_w"] = 0,
+	}, "screenspace_general_8tex")
+	surfaceMats = { SURF_MAT, WALL_MAT }
 
 	DEPTH_MAT = shaderpack.Available({ "borealis_waterdepth_ps30" }) and CreateShaderMaterial("water_depth_" .. suffix, {
 		["$pixshader"] = "borealis_waterdepth_ps30",
@@ -539,6 +648,85 @@ end
 
 local depthWanted = true
 local rainConstants = Matrix()
+local frameSun, frameLutWeight = Vector(0, 0, 1), 0
+
+local function drawBody(mat, g, msh, wall, wallInvW, wallInvH)
+	rainConstants:SetField(1, 2, g.openness)
+	rainConstants:SetField(2, 2, g.frozen and 1 or 0)
+	rainConstants:SetField(2, 3, wallInvW)
+	rainConstants:SetField(2, 4, wallInvH)
+	mat:SetMatrix("$viewprojmat", rainConstants)
+	mat:SetTexture("$texture2", g.normalmap)
+	mat:SetTexture("$texture6", wall)
+	local hr, hg, hb, zr, zg, zb = bodySkyColors(g)
+	setConstant(mat, "$c2", hr, hg, hb, bodySunlit(g, frameSun))
+	setConstant(mat, "$c0", nil, zr, zg, zb)
+	mat:SetFloat("$c1_w", frameLutWeight * g.openness)
+	render.SetMaterial(mat)
+	msh:Draw()
+end
+
+local function wallDrawable(w, pvs, skyVisible)
+	return not w.parent.hidden and bodyDrawable(w, pvs, skyVisible)
+end
+
+local FAR_OVERLAP = 0.98
+local farView = { type = "3D" }
+
+local function farthestCorner(box, eye)
+	local dx = math.max(math.abs(box[1] - eye.x), math.abs(box[4] - eye.x))
+	local dy = math.max(math.abs(box[2] - eye.y), math.abs(box[5] - eye.y))
+	local dz = math.max(math.abs(box[3] - eye.z), math.abs(box[6] - eye.z))
+
+	return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function drawFarSky(eyePos, pvs, writeDepth)
+	local skyDepth = shaderpack.skybox3d.DepthTexture()
+	if not skyDepth then return end
+
+	local vs = render.GetViewSetup(true)
+	local far = 0
+	for _, g in pairs(meshes) do
+		if g.worldBox and bodyDrawable(g, pvs, true) then far = math.max(far, farthestCorner(g.worldBox, eyePos)) end
+	end
+	for _, w in pairs(walls) do
+		if w.worldBox and wallDrawable(w, pvs, true) then far = math.max(far, farthestCorner(w.worldBox, eyePos)) end
+	end
+	if far <= vs.zfar then return end
+
+	farView.origin, farView.angles, farView.fov, farView.aspect = vs.origin, vs.angles, vs.fov, vs.aspect
+	farView.x, farView.y, farView.w, farView.h = vs.x, vs.y, vs.width, vs.height
+	farView.znear, farView.zfar = vs.zfar * FAR_OVERLAP, far
+
+	local w, h = shaderpack.ViewSize()
+	cam.Start(farView)
+	cam.PushModelMatrix(IDENTITY_MATRIX, false)
+	render.DepthRange(1, 1)
+	render.OverrideDepthEnable(true, false)
+	for _, g in pairs(meshes) do
+		if g.worldBox and bodyDrawable(g, pvs, true) then drawBody(SURF_MAT, g, g.mesh, skyDepth, 1 / w, 1 / h) end
+	end
+	for _, wb in pairs(walls) do
+		if wb.worldBox and wallDrawable(wb, pvs, true) then drawBody(WALL_MAT, wb.parent, wb.mesh, skyDepth, 1 / w, 1 / h) end
+	end
+	render.OverrideDepthEnable(false, false)
+
+	if writeDepth and DEPTH_MAT and depthslices.BeginDepthWrite() then
+		render.DepthRange(1, 1)
+		render.SetMaterial(DEPTH_MAT)
+		for _, g in pairs(meshes) do
+			if g.worldBox and bodyDrawable(g, pvs, true) then g.mesh:Draw() end
+		end
+		for _, wb in pairs(walls) do
+			if wb.worldBox and wallDrawable(wb, pvs, true) then wb.mesh:Draw() end
+		end
+		depthslices.EndDepthWrite()
+	end
+	render.DepthRange(0, 1)
+	cam.PopModelMatrix()
+	cam.End3D()
+end
 
 local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	local pvs = visibleClusters(eyePos)
@@ -551,22 +739,28 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 			break
 		end
 	end
+	if not anyDrawable then
+		for _, w in pairs(walls) do
+			if wallDrawable(w, pvs, skyVisible) then
+				anyDrawable = true
+				break
+			end
+		end
+	end
 	if not anyDrawable then return false end
 
 	if not eyeUnderwater then depthslices.Capture() end
-	SURF_MAT:SetTexture("$basetexture", depthslices.Frame())
-	SURF_MAT:SetTexture("$texture1", depthslices.Depth())
-	SURF_MAT:SetFloat("$c0_x", CurTime() % 3600)
-	setConstant(SURF_MAT, "$c1", eyePos.x, eyePos.y, eyePos.z)
-
 	local sun = sunDir()
 	local lut = procsky and procsky.GetLut and procsky.GetLut()
-	local lutWeight = 0
-	if lut then
-		SURF_MAT:SetTexture("$texture4", lut)
-		lutWeight = 1 - shaderpack.Overcast()
+	local lutWeight = lut and 1 - shaderpack.Overcast() or 0
+	for _, mat in ipairs(surfaceMats) do
+		mat:SetTexture("$basetexture", depthslices.Frame())
+		mat:SetTexture("$texture1", depthslices.Depth())
+		mat:SetFloat("$c0_x", CurTime() % 3600)
+		setConstant(mat, "$c1", eyePos.x, eyePos.y, eyePos.z)
+		if lut then mat:SetTexture("$texture4", lut) end
+		setConstant(mat, "$c3", sun.x, sun.y, sun.z, lut and procsky.GetSkyScale() * shaderpack.ToneMapScale() or 0)
 	end
-	setConstant(SURF_MAT, "$c3", sun.x, sun.y, sun.z, lut and procsky.GetSkyScale() * shaderpack.ToneMapScale() or 0)
 
 	local coverRT = cover.Texture()
 	local rain = coverRT and tod and tod.rain and tod.rain.amount or 0
@@ -587,21 +781,16 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	SURF_MAT:SetTexture("$texture7", waveRT or "vgui/black")
 	waveX, waveY = waveX or -1e7, waveY or -1e7
 
+	rainConstants:SetUnpacked(rain, 0, fogDensity, fogFalloff, fogBase, 0, 0, 0, bakedSun.x, bakedSun.y, bakedSun.z, lightScale, fill, tonemap, waveX, waveY)
+	frameSun, frameLutWeight = sun, lutWeight
+
 	render.OverrideDepthEnable(true, writeDepth)
 	cam.PushModelMatrix(IDENTITY_MATRIX, false)
 	for _, g in pairs(meshes) do
-		if not bodyDrawable(g, pvs, skyVisible) then continue end
-
-		rainConstants:SetUnpacked(rain, g.openness, fogDensity, fogFalloff, fogBase, g.frozen and 1 or 0, invW, invH, bakedSun.x, bakedSun.y, bakedSun.z, lightScale, fill, tonemap, waveX, waveY)
-		SURF_MAT:SetMatrix("$viewprojmat", rainConstants)
-		SURF_MAT:SetTexture("$texture2", g.normalmap)
-		SURF_MAT:SetTexture("$texture6", g.sky and "vgui/black" or wallTex)
-		local hr, hg, hb, zr, zg, zb = bodySkyColors(g)
-		setConstant(SURF_MAT, "$c2", hr, hg, hb, bodySunlit(g, sun))
-		setConstant(SURF_MAT, "$c0", nil, zr, zg, zb)
-		SURF_MAT:SetFloat("$c1_w", lutWeight * g.openness)
-		render.SetMaterial(SURF_MAT)
-		g.mesh:Draw()
+		if bodyDrawable(g, pvs, skyVisible) then drawBody(SURF_MAT, g, g.mesh, g.sky and "vgui/black" or wallTex, invW, invH) end
+	end
+	for _, w in pairs(walls) do
+		if wallDrawable(w, pvs, skyVisible) then drawBody(WALL_MAT, w.parent, w.mesh, w.sky and "vgui/black" or wallTex, invW, invH) end
 	end
 	render.OverrideDepthEnable(false, false)
 
@@ -610,9 +799,14 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 		for _, g in pairs(meshes) do
 			if bodyDrawable(g, pvs, skyVisible) then g.mesh:Draw() end
 		end
+		for _, w in pairs(walls) do
+			if wallDrawable(w, pvs, skyVisible) then w.mesh:Draw() end
+		end
 		depthslices.EndDepthWrite()
 	end
 	cam.PopModelMatrix()
+
+	if skyVisible then drawFarSky(eyePos, pvs, writeDepth) end
 
 	return true
 end

@@ -1,7 +1,8 @@
 local VS, DEPTH_PS, COMPOSITE_PS, QUAD_VS = "borealis_water_vs30", "borealis_waterdepth_ps30", "borealis_skydepth_ps30", "borealis_passthrough_vs30"
+local SPRITE_VS, SPRITE_PS = "borealis_detaildepth_vs30", "borealis_detaildepth_ps30"
 
 if SERVER then
-	shaderpack.AddResources({ VS, DEPTH_PS, COMPOSITE_PS, QUAD_VS })
+	shaderpack.AddResources({ VS, DEPTH_PS, COMPOSITE_PS, QUAD_VS, SPRITE_VS, SPRITE_PS })
 
 	return
 end
@@ -12,6 +13,9 @@ shaderpack.skybox3d = skybox3d
 local bspdata, depthslices = bspdata, shaderpack.depthslices
 local ENABLED = CreateClientConVar("borealis_skybox3d", "1", true, false, "introduces 3d skybox depth so effects can be drawn properly in it")
 local SKY_3D = GetConVar("r_3dsky")
+local DETAIL_DIST, DETAIL_FADE, DRAW_DETAIL = GetConVar("cl_detaildist"), GetConVar("cl_detailfade"), GetConVar("r_drawdetailprops")
+local SPRITE_ALPHA_REF = 0.5
+local MESH_QUADS = 10000
 local SKIP_FLAGS = bit.bor(SURF_SKY2D, SURF_SKY, SURF_WARP, SURF_TRANS, SURF_NODRAW, SURF_HINT, SURF_SKIP)
 local CUTOUT_FLAGS = 128 + 256 + 2097152
 local ALPHATEST_FLAG = 256
@@ -22,7 +26,8 @@ local R32F = 27
 local IDENTITY = Matrix()
 
 local meshes, skyClusters, buildCo, bounds
-local cutouts = {}
+local cutouts, sprites = {}, {}
+local spriteMat
 local depthView = { type = "3D", x = 0, y = 0 }
 local depthMat, compositeMat, skyRT, copyRT
 local visibleCluster, visibleResult = -2, false
@@ -44,6 +49,12 @@ local function destroy()
 		end
 	end
 	cutouts = {}
+
+	for _, m in ipairs(sprites) do
+		m:Destroy()
+	end
+	sprites = {}
+	spriteMat = nil
 
 	meshes = nil
 end
@@ -232,6 +243,70 @@ local function addStaticProps(out)
 	return out, cutoutTris
 end
 
+local function outsidePlayable(x, y, z)
+	if not bspdata.InSkybox(x, y, z) then return false end
+
+	local wx, wy, wz = bspdata.SkyToWorld(x, y, z)
+
+	return bspdata.BeyondWorld(wx, wy, wz, BEYOND_MARGIN) or bspdata.ClusterAt(wx, wy, wz) < 0
+end
+
+local function buildSprites()
+	local detail = bspdata.DetailSpriteQuads(outsidePlayable)
+	if not detail or detail.count == 0 then return end
+
+	local source = Material(detail.material)
+	local tex = source:GetTexture("$basetexture")
+	if source:IsError() or not tex or tex:IsError() then return end
+
+	local ratio = source:Width() / math.max(source:Height(), 1)
+	local vScale = ratio > 1 and ratio or 1
+	local scale = bspdata.SkyCamera().scale
+	local quads, built = detail.quads, {}
+	local pos, offset = Vector(), Vector()
+	local function corner(cx, cy, u, v)
+		offset:SetUnpacked(cx * scale, cy * scale, 0)
+		mesh.Position(pos)
+		mesh.Normal(offset)
+		mesh.TexCoord(0, u, v * vScale)
+		mesh.Color(255, 255, 255, 255)
+		mesh.AdvanceVertex()
+	end
+
+	for first = 0, detail.count - 1, MESH_QUADS do
+		local count = math.min(MESH_QUADS, detail.count - first)
+		local m = Mesh()
+		mesh.Begin(m, MATERIAL_QUADS, count)
+		for i = first, first + count - 1 do
+			local o = i * 9
+			pos:SetUnpacked(bspdata.SkyToWorld(quads[o + 1], quads[o + 2], quads[o + 3]))
+			local hw, rise = quads[o + 4], quads[o + 5]
+			local u0, v0, u1, v1 = quads[o + 6], quads[o + 7], quads[o + 8], quads[o + 9]
+			corner(hw, 0, u1, v1)
+			corner(hw, rise, u1, v0)
+			corner(-hw, rise, u0, v0)
+			corner(-hw, 0, u0, v1)
+		end
+		mesh.End()
+		built[#built + 1] = m
+		coroutine.yield()
+	end
+
+	spriteMat = CreateShaderMaterial("borealis_skybox3d_sprites_" .. os.time(), {
+		["$pixshader"] = SPRITE_PS,
+		["$vertexshader"] = SPRITE_VS,
+		["$alpha_blend"] = 0,
+		["$nocull"] = 1,
+		["$ignorez"] = 0,
+		["$depthtest"] = 1,
+		["$c0_x"] = SPRITE_ALPHA_REF,
+		["$c0_y"] = 0, ["$c0_z"] = 0, ["$c0_w"] = 0,
+	})
+	spriteMat:SetTexture("$basetexture", tex)
+	spriteMat:SetFloat("$c0_w", 1 / (scale * scale))
+	sprites = built
+end
+
 local function buildRoutine()
 	if not bspdata.WaitVis() then return end
 
@@ -240,6 +315,7 @@ local function buildRoutine()
 
 	skyClusters = bspdata.SkyClusters(skybox)
 	writeMeshes(addStaticProps(bspdata.SkyboxTriangles(SKIP_FLAGS)))
+	buildSprites()
 	hook.Run("Skybox3DReady")
 end
 
@@ -296,6 +372,34 @@ local function drawMeshes()
 	cam.PopModelMatrix()
 end
 
+local function drawCutouts()
+	cam.PushModelMatrix(IDENTITY, false)
+	for _, c in ipairs(cutouts) do
+		render.SetMaterial(c.material)
+		for _, m in ipairs(c.meshes) do
+			m:Draw()
+		end
+	end
+	cam.PopModelMatrix()
+end
+
+local function drawSprites()
+	if not spriteMat or #sprites == 0 or not DRAW_DETAIL:GetBool() then return end
+
+	local dist = DETAIL_DIST:GetFloat()
+	local fadeStart = math.max(dist - DETAIL_FADE:GetFloat(), 0)
+	local maxSq = dist * dist
+	local fadeSq = math.min(fadeStart * fadeStart, maxSq - 1)
+	spriteMat:SetFloat("$c0_y", fadeSq)
+	spriteMat:SetFloat("$c0_z", 1 / math.max(maxSq - fadeSq, 1))
+	render.SetMaterial(spriteMat)
+	cam.PushModelMatrix(IDENTITY, false)
+	for _, m in ipairs(sprites) do
+		m:Draw()
+	end
+	cam.PopModelMatrix()
+end
+
 local function ensureTargets()
 	local w, h = shaderpack.ViewSize()
 	skyRT = shaderpack.SizedRT("borealis_skybox3d_depth", w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_SEPARATE, RT_FLAGS, IMAGE_FORMAT_RGBA16161616F)
@@ -335,6 +439,7 @@ local function writeDepthTexture(eye)
 	render.SetMaterial(depthMat)
 	render.OverrideDepthEnable(true, true)
 	drawMeshes()
+	drawSprites()
 	render.OverrideDepthEnable(false, false)
 	cam.End3D()
 	render.PopRenderTarget()
@@ -348,17 +453,14 @@ local function writeDepthTexture(eye)
 	render.SetMaterial(compositeMat)
 	shaderpack.DrawScreenQuad()
 	render.PopRenderTarget()
+
+	return true
 end
 
-local function drawCutouts()
-	cam.PushModelMatrix(IDENTITY, false)
-	for _, c in ipairs(cutouts) do
-		render.SetMaterial(c.material)
-		for _, m in ipairs(c.meshes) do
-			m:Draw()
-		end
-	end
-	cam.PopModelMatrix()
+local depthWritten = false
+
+function skybox3d.DepthTexture()
+	return depthWritten and skyRT or nil
 end
 
 local function writeHardwareDepth()
@@ -368,6 +470,7 @@ local function writeHardwareDepth()
 	render.OverrideDepthEnable(true, true)
 	drawMeshes()
 	drawCutouts()
+	drawSprites()
 	render.OverrideDepthEnable(false, false)
 	render.OverrideAlphaWriteEnable(false, false)
 	render.OverrideColorWriteEnable(false, false)
@@ -375,10 +478,11 @@ end
 
 local function draw(bDepth, bSkybox, b3DSky)
 	if bDepth or b3DSky or not shaderpack.ViewAllowed() then return end
+	depthWritten = false
 	local eye = EyePos()
 	if not skybox3d.Visible(eye) then return end
 
-	writeDepthTexture(eye)
+	depthWritten = writeDepthTexture(eye) == true
 	writeHardwareDepth()
 end
 
@@ -387,6 +491,7 @@ local function stop()
 	hook.Remove("Think", "borealis_skybox3d_build")
 	buildCo = nil
 	destroy()
+	depthWritten = false
 	visibleCluster = -2
 end
 
@@ -421,4 +526,4 @@ local function start()
 	end)
 end
 
-shaderpack.Toggle("borealis_skybox3d", ENABLED, { VS, DEPTH_PS, COMPOSITE_PS, QUAD_VS }, start, stop)()
+shaderpack.Toggle("borealis_skybox3d", ENABLED, { VS, DEPTH_PS, COMPOSITE_PS, QUAD_VS, SPRITE_VS, SPRITE_PS }, start, stop)()

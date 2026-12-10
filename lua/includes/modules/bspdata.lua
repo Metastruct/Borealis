@@ -254,14 +254,14 @@ end
 
 local splitPolygon = bspdata.SplitPolygon
 
-local function solidParts(vis, node, poly, emit, stride)
+local function leafParts(vis, node, poly, emit, stride)
 	local bspNodes, bspPlanes = vis.nodes, vis.planes
 	while node >= 0 do
 		local o = node * 3
 		local p = bspNodes[o + 1] * 4
 		local front, back = splitPolygon(poly, bspPlanes[p + 1], bspPlanes[p + 2], bspPlanes[p + 3], bspPlanes[p + 4], stride)
 		if front and back then
-			solidParts(vis, bspNodes[o + 2], front, emit, stride)
+			leafParts(vis, bspNodes[o + 2], front, emit, stride)
 			poly, node = back, bspNodes[o + 3]
 		elseif front then
 			node = bspNodes[o + 2]
@@ -270,11 +270,13 @@ local function solidParts(vis, node, poly, emit, stride)
 		end
 	end
 
-	if vis.leafCluster[-node - 1] < 0 then emit(poly) end
+	emit(poly, vis.leafCluster[-node - 1])
 end
 
 function bspdata.SolidParts(poly, emit, stride)
-	solidParts(bspdata.vis, 0, poly, emit, stride or 3)
+	leafParts(bspdata.vis, 0, poly, function(part, cluster)
+		if cluster < 0 then emit(part) end
+	end, stride or 3)
 end
 
 function bspdata.WaterSurfaceAt(x, y, z)
@@ -721,7 +723,6 @@ function bspdata.SkyboxTriangles(skipFlags)
 		if ti >= 0 and numedges >= 3 and bit.band(i32(texinfo, ti * 72 + 65), skipFlags or 0) == 0 then
 			local pp = u16(faces, fp) * 20 + 1
 			local nx, ny, nz = f32(planes, pp), f32(planes, pp + 4), f32(planes, pp + 8)
-			if byte(faces, fp + 2) ~= 0 then nx, ny, nz = -nx, -ny, -nz end
 
 			local firstedge, di = i32(faces, fp + 4), i16(faces, fp + 12)
 			local px, py, pz = {}, {}, {}
@@ -853,7 +854,7 @@ end
 local SURF_WARP = 0x8
 local WATER_TOP_FACING = 0.99
 
-function bspdata.WaterFaces(withClusters)
+function bspdata.WaterFaces(withClusters, withWalls)
 	local f, lump = openLumps()
 	if not f then return {} end
 
@@ -862,6 +863,7 @@ function bspdata.WaterFaces(withClusters)
 	local LEAFS, _, leafVersion = lump(10)
 	local EDGES, SURFEDGES, MODELS = lump(12), lump(13), lump(14)
 	local LEAFFACES = lump(16)
+	local DISPINFO, DISPVERTS = lump(26), lump(33)
 	local STRDATA, STRTAB = lump(43), lump(44)
 	f:Close()
 
@@ -897,15 +899,15 @@ function bspdata.WaterFaces(withClusters)
 		for fi = firstface, firstface + numfaces - 1 do
 			local p = fi * 56 + 1
 			local ti = i16(FACES, p + 10)
-			if ti >= 0 and i16(FACES, p + 12) < 0 then
+			if ti >= 0 then
 				local tp = ti * 72 + 1
 				if bit.band(i32(TEXINFO, tp + 64), SURF_WARP) ~= 0 then
 					local pp = u16(FACES, p) * 20 + 1
-					local nz, dist = f32(PLANES, pp + 8), f32(PLANES, pp + 12)
-					if byte(FACES, p + 2) ~= 0 then nz, dist = -nz, -dist end
+					local nx, ny, nz, dist = f32(PLANES, pp), f32(PLANES, pp + 4), f32(PLANES, pp + 8), f32(PLANES, pp + 12)
 
 					local name = matName(i32(TEXINFO, tp + 68)):lower()
-					if nz > WATER_TOP_FACING and not (name:find("_beneath", 1, true) or name:find("under", 1, true)) then
+					local wall = nz <= WATER_TOP_FACING
+					if (withWalls or not wall) and not (name:find("_beneath", 1, true) or name:find("under", 1, true)) then
 						local td = i32(TEXINFO, tp + 68)
 						local tw, th = i32(TEXDATA, td * 32 + 17), i32(TEXDATA, td * 32 + 21)
 						local firstedge, numedges = i32(FACES, p + 4), i16(FACES, p + 8)
@@ -917,8 +919,47 @@ function bspdata.WaterFaces(withClusters)
 							poly[#poly + 1] = Vector(f32(VERTS, vp), f32(VERTS, vp + 4), f32(VERTS, vp + 8))
 						end
 
+						local tris, clusters = {}, faceClusters[fi] or {}
+						local di = i16(FACES, p + 12)
+						if di >= 0 and #poly == 4 then
+							local px, py, pz = {}, {}, {}
+							for c = 1, 4 do
+								px[c], py[c], pz[c] = poly[c].x, poly[c].y, poly[c].z
+							end
+
+							addDisplacement(function(ax, ay, az, bx, by, bz, cx, cy, cz)
+								local a, b, c = Vector(ax, ay, az), Vector(bx, by, bz), Vector(cx, cy, cz)
+								local e1, e2 = b - a, c - a
+								if (e1.y * e2.z - e1.z * e2.y) * nx + (e1.z * e2.x - e1.x * e2.z) * ny + (e1.x * e2.y - e1.y * e2.x) * nz < 0 then
+									b, c = c, b
+								end
+								local n = #tris
+								tris[n + 1], tris[n + 2], tris[n + 3] = a, b, c
+							end, px, py, pz, DISPINFO, DISPVERTS, di, function() return 0 end)
+
+							if vis then
+								local lifted = {}
+								for _, v in ipairs(poly) do
+									lifted[#lifted + 1] = v.x + nx
+									lifted[#lifted + 1] = v.y + ny
+									lifted[#lifted + 1] = v.z + nz
+								end
+
+								clusters = {}
+								leafParts(vis, 0, lifted, function(_, cluster)
+									if cluster >= 0 then clusters[cluster] = true end
+								end, 3)
+							end
+						elseif di < 0 then
+							for n = 2, #poly - 1 do
+								local k = #tris
+								tris[k + 1], tris[k + 2], tris[k + 3] = poly[1], poly[n], poly[n + 1]
+							end
+						end
+
 						faces[#faces + 1] = {
-							model = mi, name = name, dist = dist, poly = poly, clusters = faceClusters[fi] or {},
+							model = mi, name = name, dist = dist, poly = poly, tris = tris, clusters = clusters,
+							wall = wall, normal = Vector(nx, ny, nz),
 							su = f32(TEXINFO, tp) / tw, ou = f32(TEXINFO, tp + 12) / tw,
 							sv = f32(TEXINFO, tp + 20) / th, ov = f32(TEXINFO, tp + 28) / th,
 						}
@@ -1038,7 +1079,7 @@ function bspdata.StaticPropModels()
 	return (readStaticProps())
 end
 
-function bspdata.DetailSprites()
+local function readDetailLump()
 	local f, lump = openLumps()
 	if not f then return nil end
 
@@ -1055,6 +1096,73 @@ function bspdata.DetailSprites()
 	end
 	f:Close()
 	if not data or version < 4 or #data < 4 then return nil end
+
+	return data, entities
+end
+
+local function detailMaterial(entities)
+	local worldspawn = entities:match("%b{}") or ""
+
+	return (worldspawn:match("\"detailmaterial\" \"([^\"]*)\"") or "detail/detailsprites"):lower()
+end
+
+local DETAIL_PROP_SIZE = 52
+local DETAIL_TYPE_SPRITE = 1
+local DETAIL_ORIENT_VERTICAL = 2
+
+function bspdata.DetailSpriteQuads(accept)
+	local data, entities = readDetailLump()
+	if not data then return nil end
+
+	local p = 5 + i32(data, 1) * 128
+	local dict, dictCount = {}, i32(data, p)
+	p = p + 4
+	for i = 0, dictCount - 1 do
+		local q = p + i * 32
+		dict[i] = { f32(data, q), f32(data, q + 4), f32(data, q + 8), f32(data, q + 12), f32(data, q + 16), f32(data, q + 20), f32(data, q + 24), f32(data, q + 28) }
+	end
+	p = p + dictCount * 32
+	local count = i32(data, p)
+	p = p + 4
+
+	local fastSprites = GetConVar("cl_fastdetailsprites")
+	local firstOfFour = jit.arch == "x64" and fastSprites ~= nil and fastSprites:GetBool()
+	local yieldIfOverBudget = frameBudget()
+	local out, n = {}, 0
+	local leaf, fastInLeaf = -1, 0
+	for i = 0, count - 1 do
+		if i % 2048 == 2047 then yieldIfOverBudget() end
+		local q = p + i * DETAIL_PROP_SIZE
+		local d = dict[u16(data, q + 24)]
+		local sprite = byte(data, q + 44) == DETAIL_TYPE_SPRITE and byte(data, q + 40) == DETAIL_ORIENT_VERTICAL
+		local drawn = true
+		local l = u16(data, q + 26)
+		if l ~= leaf then leaf, fastInLeaf = l, 0 end
+		if sprite and byte(data, q + 36) == 0 and byte(data, q + 37) == 0 and byte(data, q + 38) == 0 and byte(data, q + 39) == 0 then
+			drawn = not firstOfFour or fastInLeaf % 4 == 0
+			fastInLeaf = fastInLeaf + 1
+		end
+		if d and sprite and drawn then
+			local s = f32(data, q + 48)
+			local x = f32(data, q) - (d[1] + d[3]) * 0.5 * s
+			local y, z = f32(data, q + 4), f32(data, q + 8) + d[4] * s
+			if not accept or accept(x, y, z) then
+				local u0, u1 = d[5], d[7]
+				if i % 2 == 0 then u0, u1 = u1, u0 end
+				out[n + 1], out[n + 2], out[n + 3] = x, y, z
+				out[n + 4], out[n + 5] = (d[3] - d[1]) * 0.5 * s, (d[2] - d[4]) * s
+				out[n + 6], out[n + 7], out[n + 8], out[n + 9] = u0, d[6], u1, d[8]
+				n = n + 9
+			end
+		end
+	end
+
+	return { material = detailMaterial(entities), quads = out, count = n / 9 }
+end
+
+function bspdata.DetailSprites()
+	local data, entities = readDetailLump()
+	if not data then return nil end
 
 	local p = 5 + i32(data, 1) * 128
 	p = p + 4 + i32(data, p) * 32
@@ -1074,10 +1182,8 @@ function bspdata.DetailSprites()
 	end
 	if n == 0 then return nil end
 
-	local worldspawn = entities:match("%b{}") or ""
-
 	return {
-		material = (worldspawn:match("\"detailmaterial\" \"([^\"]*)\"") or "detail/detailsprites"):lower(),
+		material = detailMaterial(entities),
 		light = Vector(r / n, g / n, b / n),
 	}
 end
@@ -1118,7 +1224,6 @@ function bspdata.UpFacingArea(minNormalZ, accept)
 		if ti >= 0 then
 			local pp = u16(faces, fp) * 20 + 1
 			local nx, ny, nz = f32(planes, pp), f32(planes, pp + 4), f32(planes, pp + 8)
-			if byte(faces, fp + 2) ~= 0 then nx, ny, nz = -nx, -ny, -nz end
 
 			local firstedge, numedges, di = i32(faces, fp + 4), i16(faces, fp + 8), i16(faces, fp + 12)
 			local px, py, pz = {}, {}, {}
