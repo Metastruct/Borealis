@@ -4,6 +4,65 @@ shaderpack.wakes = wakes
 local SIM_PS = "borealis_wakesim_ps30"
 wakes.SIM_PS = SIM_PS
 
+local BULLET_NET = "borealis_wakes_bullet"
+local BULLET_MAX_PER_TICK = 24
+local SPLASH_MIN, SPLASH_MAX, SPLASH_BITS = 4, 8, 6
+local WATER_CONTENTS = bit.bor(CONTENTS_WATER, CONTENTS_SLIME)
+local ENTRY_DEPTH = Vector(0, 0, 0.1)
+
+local entryRes = {}
+local entryTrace = { mask = MASK_WATER, output = entryRes }
+
+local function splashSize(ammoType)
+	local id = isstring(ammoType) and game.GetAmmoID(ammoType) or -1
+	local data = id >= 0 and game.GetAmmoData(id)
+	local lo, hi = data and data.minsplash or 0, data and data.maxsplash or 0
+	if hi <= 0 then lo, hi = SPLASH_MIN, SPLASH_MAX end
+
+	return math.Rand(lo, hi)
+end
+
+local function waterEntry(tr)
+	if not tr or not tr.StartPos or not tr.HitPos then return end
+	if bit.band(util.PointContents(tr.StartPos), WATER_CONTENTS) ~= 0 then return end
+
+	entryTrace.start, entryTrace.endpos = tr.StartPos, tr.HitPos
+	util.TraceLine(entryTrace)
+	if not entryRes.Hit then return end
+
+	local pos = entryRes.HitPos
+	if bit.band(util.PointContents(pos - ENTRY_DEPTH), WATER_CONTENTS) == 0 then return end
+
+	return pos
+end
+
+if SERVER then
+	util.AddNetworkString(BULLET_NET)
+
+	local tick, sent = -1, 0
+	hook.Add("PostEntityFireBullets", "borealis_wakes", function(ent, data)
+		local now = engine.TickCount()
+		if now ~= tick then tick, sent = now, 0 end
+		if sent >= BULLET_MAX_PER_TICK then return end
+
+		local pos = waterEntry(data.Trace)
+		if not pos then return end
+
+		local filter = RecipientFilter()
+		filter:AddPVS(pos)
+		if IsValid(ent) and ent:IsPlayer() then filter:RemovePlayer(ent) end
+		if filter:GetCount() == 0 then return end
+
+		sent = sent + 1
+		net.Start(BULLET_NET, true)
+		net.WriteVector(pos)
+		net.WriteUInt(math.Clamp(math.floor(splashSize(data.AmmoType) + 0.5), 0, 2 ^ SPLASH_BITS - 1), SPLASH_BITS)
+		net.Send(filter)
+	end)
+
+	return
+end
+
 local LEVELS, LEVEL, TEXEL = 4, 512, 4
 local STRIDE = LEVEL + 2
 local ATLAS = STRIDE * 2
@@ -53,6 +112,8 @@ local CONFIG = {
 	skimThrow = 0.3,
 	skimCarry = 0.6,
 	skimFoam = 0.8,
+	bulletRadius = 1,
+	bulletDig = 0.05,
 }
 
 local setConstant = shaderpack.SetConstant
@@ -71,7 +132,7 @@ local viewEye = Vector()
 local simTime, lastActive, tick = 0, -math.huge, 0
 local candidates, nextCandidates = {}, 0
 local farList, farNext, sweepList, sweepIndex = {}, {}, nil, 1
-local tracked, pending, surfaces = {}, {}, {}
+local tracked, pending, surfaces, impacts = {}, {}, {}, {}
 local probe = Vector()
 local emitter, stampMat
 local capturing = false
@@ -455,6 +516,39 @@ local function clearRect(px, py, w, h)
 	render.Clear(0, 0, 0, 0)
 end
 
+local digByte = 0
+
+local function digRect(px, py, w, h)
+	render.SetViewPort(px, py, w, h)
+	render.Clear(1, 0, digByte, 0)
+end
+
+local function stampDisc(i, s)
+	local texel = levelTexel[i]
+	local r = s.r / texel
+	local X, Y = math.floor(s.x / texel), math.floor(-s.y / texel)
+	digByte = math.floor(s.dig * 255 + 0.5)
+	for dy = -math.floor(r), math.floor(r) do
+		local half = math.floor(math.sqrt(r * r - dy * dy))
+		local x0, y0, w = X - half, Y + dy, 2 * half + 1
+		if inWindow(i, x0, y0, x0 + w, y0 + 1) then eachRect(i, x0, y0, w, 1, digRect) end
+	end
+end
+
+local function stampImpacts()
+	for n = #impacts, 1, -1 do
+		local s = impacts[n]
+		for i = 1, LEVELS do
+			if due[i] and not s.seen[i] then
+				s.seen[i] = true
+				s.left = s.left - 1
+				if i == 1 or s.r * 2 >= levelTexel[i] then stampDisc(i, s) end
+			end
+		end
+		if s.left <= 0 then table.remove(impacts, n) end
+	end
+end
+
 local function drawFootprints()
 	tick = tick + 1
 	render.PushRenderTarget(forceRT)
@@ -462,6 +556,7 @@ local function drawFootprints()
 		due[i] = tick % 2 ^ (i - 1) == 0
 		if due[i] then clearRect(levelX[i] - 1, levelY[i] - 1, STRIDE, STRIDE) end
 	end
+	stampImpacts()
 	render.SetViewPort(0, 0, ATLAS, ATLAS)
 	render.MaterialOverride(stampMat)
 	render.SuppressEngineLighting(true)
@@ -708,7 +803,7 @@ function wakes.Start()
 
 	cur, winX, winY, eyeX, eyeY, nextCandidates, tick = 1, {}, {}, nil, nil, 0, 0
 	simTime, lastActive = RealTime(), -math.huge
-	tracked, pending, surfaces, candidates = {}, {}, {}, {}
+	tracked, pending, surfaces, candidates, impacts = {}, {}, {}, {}, {}
 	farList, farNext, sweepList = {}, {}, nil
 	hook.Add("OnEntityCreated", "borealis_wakes", function() nextCandidates = 0 end)
 	hook.Add("PreRender", "borealis_wakes", update)
@@ -726,12 +821,30 @@ function wakes.Stop()
 	if IsValid(emitter) then emitter:Finish() end
 	stateRTs, forceRT, simMats, winX, winY, eyeX, eyeY, emitter = {}, nil, nil, {}, {}, nil, nil, nil
 	stopSounds(sounds)
-	tracked, pending, surfaces, candidates = {}, {}, {}, {}
+	tracked, pending, surfaces, candidates, impacts = {}, {}, {}, {}, {}
 	farList, farNext, sweepList = {}, {}, nil
 	for i = 1, LEVELS do
 		table.Empty(stamped[i])
 	end
 end
+
+function wakes.Impact(pos, size)
+	if not simMats or size <= 0 then return end
+
+	impacts[#impacts + 1] = { x = pos.x, y = pos.y, r = size * CONFIG.bulletRadius, dig = math.min(size * CONFIG.bulletDig, 1), left = LEVELS, seen = {} }
+	lastActive = RealTime()
+end
+
+net.Receive(BULLET_NET, function()
+	wakes.Impact(net.ReadVector(), net.ReadUInt(SPLASH_BITS))
+end)
+
+hook.Add("PostEntityFireBullets", "borealis_wakes", function(ent, data)
+	if ent ~= LocalPlayer() or not IsFirstTimePredicted() then return end
+
+	local pos = waterEntry(data.Trace)
+	if pos then wakes.Impact(pos, splashSize(data.AmmoType)) end
+end)
 
 wakes.Floats = floats
 wakes.Skim = skim
