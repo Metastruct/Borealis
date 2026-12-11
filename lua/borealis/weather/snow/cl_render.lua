@@ -262,10 +262,10 @@ local function draw(depth, _, sky3d)
 	icicles.Queue(visible, nvis + 1, ntotal, wallTex, flashlightTex)
 
 	if DEPTH_MAT and depthslices.BeginDepthWrite() then
-		render.SetMaterial(DEPTH_MAT)
-		for i = 1, ntotal do
-			visible[i]:Draw()
-		end
+		setConstant(DEPTH_MAT, "$c0", invW, invH)
+		drawRange(DEPTH_MAT, 1, nworld, wallTex)
+		drawRange(DEPTH_MAT, nworld + 1, nvis, NO_WALL)
+		drawRange(DEPTH_MAT, nvis + 1, ntotal, wallTex)
 		depthslices.EndDepthWrite()
 	end
 	cam.PopModelMatrix()
@@ -337,6 +337,7 @@ local function start()
 		["$vertexshader"] = snow.VS,
 		["$alpha_blend"] = 0,
 		["$nocull"] = 1,
+		["$c0_x"] = 0, ["$c0_y"] = 0,
 	})
 	flashlight.Start(suffix)
 	icicles.Start(suffix)

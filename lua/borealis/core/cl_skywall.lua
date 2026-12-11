@@ -21,7 +21,6 @@ end
 
 local function build()
 	destroy()
-	if not shaderpack.Available({ VS, PS }) then return end
 
 	mat = mat or CreateShaderMaterial("borealis_skywall_" .. os.time(), {
 		["$pixshader"] = PS,
@@ -87,4 +86,6 @@ function skywall.InvSize()
 	return invW, invH
 end
 
-shaderpack.AfterWorld("borealis_skywall", build)
+shaderpack.AfterWorld("borealis_skywall", function()
+	shaderpack.WhenMounted("borealis_skywall", { VS, PS }, build)
+end)
