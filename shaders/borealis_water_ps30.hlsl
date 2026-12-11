@@ -26,7 +26,7 @@ sampler Wakes : register(s7);
 #define FOG_DENSITY Constants11.z
 #define FOG_FALLOFF Constants11.w
 #define FOG_BASE    Constants12.x
-#define FROZEN      (Constants12.y > 0.5)
+#define FROZEN_MODE Constants12.y
 #define BAKED_SUN   Constants13.xyz
 #define LIGHT_SCALE Constants13.w
 #define FILL        Constants14.x
@@ -97,6 +97,13 @@ sampler Wakes : register(s7);
 #define ICE_SHORE_DEPTH 24.0
 #define ICE_ALBEDO float3(0.235, 0.24, 0.25)
 #define ICE_CRACK_WHITE 0.4
+#define ICE_DAMAGE_RANGE 4.0
+#define ICE_DAMAGE_CORE 0.85
+#define ICE_DAMAGE_HALO 0.15
+#define ICE_DAMAGE_HALO_WIDTH 1.0
+#define ICE_DAMAGE_SHADE 0.3
+#define ICE_DAMAGE_SHADE_WIDTH 0.5
+#define ICE_DAMAGE_FADE float2(1.0, 3.0)
 #define FOG_AMBIENT 0.6
 
 #define COVER_COLUMN 24.0
@@ -294,6 +301,16 @@ float4 main(PS_IN i) : COLOR
 
     float2 p = i.wpos.xy;
 
+    float footprint = max(length(ddx(i.wpos.xy)), length(ddy(i.wpos.xy)));
+    float damageField = 1.0;
+    [branch] if (FROZEN_MODE > 1.5)
+    {
+        float channel = floor(i.uv.x);
+        float4 packed = tex2Dlod(Wakes, float4(i.uv.x - channel, i.uv.y, 0.0, 0.0));
+        damageField = channel < 0.5 ? packed.r : (channel < 1.5 ? packed.g : packed.b);
+    }
+    bool frozen = FROZEN_MODE > 0.5;
+
 	float2 uv = ClipToUV(i.spos);
 	uv += float2(abs(ddx(uv).x), abs(ddy(uv).y)) * 0.5;
 
@@ -314,7 +331,7 @@ float4 main(PS_IN i) : COLOR
     float crack = 0.0;
     float cloud = 0.0;
     float frost = 0.0;
-    [branch] if (FROZEN)
+    [branch] if (frozen)
     {
         float2 warp = float2(IceNoise(Noise, p, ICE_WARP_TILE, 0.15), IceNoise(Noise, p, ICE_WARP_TILE, 0.85)) - 0.5;
         float2 jag = float2(IceNoise(Noise, p, ICE_JAG_TILE, 0.45), IceNoise(Noise, p, ICE_JAG_TILE, 0.65)) - 0.5;
@@ -341,7 +358,7 @@ float4 main(PS_IN i) : COLOR
 
     float rainNear = RainNear(length(i.wpos - EYE_POS));
     float rain = 0.0;
-    [branch] if (RAIN > 0.0 && !FROZEN)
+    [branch] if (RAIN > 0.0 && !frozen)
     {
         rain = RAIN * RainExposure(i.wpos, EYE_POS);
         [branch] if (rain * rainNear > 0.0)
@@ -353,7 +370,7 @@ float4 main(PS_IN i) : COLOR
     float wakeFoam = 0.0;
     float2 wakeP = p;
     WakeSel wakeSel = WakeSelect(p);
-    [branch] if (!FROZEN && wakeSel.k < WAKE_LEVELS)
+    [branch] if (FROZEN_MODE < 0.5 && wakeSel.k < WAKE_LEVELS)
     {
         [branch] if (!FROM_BELOW) wakeP = WakeParallax(p, viewDir, wakeSel);
         float4 wake = Wake(wakeP, wakeSel);
@@ -389,10 +406,10 @@ float4 main(PS_IN i) : COLOR
         float3 seabedPos = EYE_POS + (i.wpos - EYE_POS) * (depth / i.spos.w);
         bool seabedSky = abs(depth - DEPTH_SCALE) < SKY_DEPTH_TOLERANCE;
         float caustics = CausticLight(NormalMap, seabedPos, EYE_POS, i.wpos.z, SUN_DIR, TIME);
-        frame.rgb *= seabedSky || FROZEN ? 1.0 : lerp(1.0, caustics, SUNLIT);
+        frame.rgb *= seabedSky || frozen ? 1.0 : lerp(1.0, caustics, SUNLIT);
 
         transmitted = WaterAttenuate(frame.rgb, thickness * MURK, skyScatter);
-        [branch] if (FROZEN)
+        [branch] if (frozen)
         {
             float3 scatter = IceColor(i.color.gba, float3(0.0, 0.0, 1.0), ICE_ALBEDO * ICE_SCATTER);
             transmitted = lerp(transmitted * ICE_TINT, scatter, lerp(ICE_CLOUD_MIN, ICE_CLOUD_MAX, cloud));
@@ -400,7 +417,7 @@ float4 main(PS_IN i) : COLOR
         }
 
         float cosTheta = saturate(dot(-viewDir, normal));
-        f = (F0 + (1 - F0) * pow(1 - cosTheta, 5)) * saturate((i.wpos.z - seabedPos.z) / SHORE_FADE) * (FROZEN ? ICE_REFLECT : 1.0);
+        f = (F0 + (1 - F0) * pow(1 - cosTheta, 5)) * saturate((i.wpos.z - seabedPos.z) / SHORE_FADE) * (frozen ? ICE_REFLECT : 1.0);
         reflectDir = reflect(viewDir, normal);
         skyClear = exp(-FogLayerDepth(FOG_DENSITY, FOG_BASE, FOG_FALLOFF, i.wpos.z, i.wpos.z + reflectDir.z * FOG_RANGE, FOG_RANGE));
         fallbackColor = lerp(HORIZON_COLOR * FOG_AMBIENT, SkyColor(reflectDir, HORIZON_COLOR, ZENITH_COLOR), skyClear);
@@ -471,7 +488,7 @@ float4 main(PS_IN i) : COLOR
                 float4 projectedFrame = tex2Dlod(Frame, float4(projectedUV, 0.0, 0.0));
                 float fadeX = saturate(min(projectedUV.x, 1 - projectedUV.x) / 0.1);
                 float fadeY = saturate(min(projectedUV.y, 1 - projectedUV.y) / 0.1);
-                float weight = fadeX * fadeY * (FROM_BELOW ? saturate(-reflectDir.z / BELOW_SSR_GRAZING) : 1.0) * (FROZEN ? ICE_SSR : 1.0);
+                float weight = fadeX * fadeY * (FROM_BELOW ? saturate(-reflectDir.z / BELOW_SSR_GRAZING) : 1.0) * (frozen ? ICE_SSR : 1.0);
                 hit = true;
                 float3 reflected = FROM_BELOW ? WaterAttenuate(projectedFrame.rgb, tFar * MURK, fallbackColor) : lerp(HORIZON_COLOR * FOG_AMBIENT, projectedFrame.rgb, exp(-FogLayerDepth(FOG_DENSITY, FOG_BASE, FOG_FALLOFF, i.wpos.z, i.wpos.z + reflectDir.z * tFar, tFar)));
                 hitColor = lerp(fallbackColor, reflected, weight);
@@ -504,10 +521,19 @@ float4 main(PS_IN i) : COLOR
         color = lerp(color, lit, foam * FOAM_MAX);
     }
 
-    [branch] if (FROZEN)
+    [branch] if (FROZEN_MODE > 0.5)
     {
         float3 white = IceColor(i.color.gba, normal, ICE_ALBEDO);
         color = lerp(color, white, crack * ICE_CRACK_WHITE);
+        float crackDist = (damageField - 0.5) * ICE_DAMAGE_RANGE;
+        float aa = max(footprint, 0.05);
+        float core = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, crackDist);
+        float halo = saturate(1.0 - crackDist / ICE_DAMAGE_HALO_WIDTH);
+        float shade = saturate(1.0 - crackDist / ICE_DAMAGE_SHADE_WIDTH) * (1.0 - core);
+        float fade = 1.0 - smoothstep(ICE_DAMAGE_FADE.x, ICE_DAMAGE_FADE.y, footprint);
+        color = lerp(color, white, halo * halo * ICE_DAMAGE_HALO * fade);
+        color *= 1.0 - shade * ICE_DAMAGE_SHADE * fade;
+        color = lerp(color, white, core * ICE_DAMAGE_CORE * fade);
         color = lerp(color, white, frost);
     }
 

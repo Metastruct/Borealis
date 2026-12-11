@@ -46,6 +46,7 @@ local FILES = {
 	["borealis/liquids/sh_lava"] = "borealis_lava",
 	["borealis/liquids/sh_lava_splash"] = "borealis_lava",
 	["borealis/liquids/sh_ice"] = "ice",
+	["borealis/liquids/sh_ice_breaks"] = "ice",
 	["borealis/foliage/sh_grass"] = "borealis_grass",
 	["borealis/foliage/sh_seagrass"] = "borealis_seagrass",
 	["borealis/foliage/sh_kelp"] = "borealis_kelp",

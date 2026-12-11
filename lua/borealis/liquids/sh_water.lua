@@ -191,6 +191,14 @@ local function removeMeshes()
 	for _, t in ipairs({ meshes, walls }) do
 		for k, m in pairs(t) do
 			if m.mesh then m.mesh:Destroy() end
+			if m.under then m.under:Destroy() end
+			for _, d in pairs(m.damageMeshes or {}) do
+				for _, field in ipairs({ "mark", "ice", "holes", "markUnder", "iceUnder" }) do
+					for _, msh in ipairs(d[field] or {}) do
+						msh:Destroy()
+					end
+				end
+			end
 			t[k] = nil
 		end
 	end
@@ -251,8 +259,59 @@ local function bodyLight(g, ent)
 	}
 end
 
+local function iceLift(g)
+	local ice = shaderpack.ice
+
+	return g.frozen and not g.sky and ice and ice.HEIGHT_OFFSET or 0
+end
+
+local function underLift()
+	local ice = shaderpack.ice
+
+	return ice and -ice.THICKNESS or 0
+end
+
+local underPosition = Vector()
+
+local function fillUnderMesh(msh, g)
+	local lift = underLift()
+	local murkByte = math.floor(g.murk / MURK_MAX * 255 + 0.5)
+	local lights = g.lights
+	mesh.Begin(msh, MATERIAL_TRIANGLES, #g.verts / 3)
+	for i, v in ipairs(g.verts) do
+		local light = lights[i]
+		underPosition:SetUnpacked(v.x, v.y, v.z + lift)
+		mesh.Position(underPosition)
+		mesh.TexCoord(0, 0, 0)
+		mesh.Color(murkByte, light[1], light[2], light[3])
+		mesh.AdvanceVertex()
+	end
+	mesh.End()
+end
+
+local function underMesh(g)
+	if not g.frozen or g.sky or g.model ~= 0 or not g.lights then return g.mesh end
+
+	if g.under == nil then
+		local msh = Mesh(SURF_MAT)
+		local ok, err = pcall(fillUnderMesh, msh, g)
+		if ok then
+			g.under = msh
+		else
+			pcall(mesh.End)
+			msh:Destroy()
+			g.under = false
+			ErrorNoHalt("[borealis] ice underside mesh failed: " .. tostring(err) .. "\n")
+		end
+	end
+
+	return g.under or g.mesh
+end
+
 local function writeBodyMesh(g, ent)
 	if g.mesh then g.mesh:Destroy() end
+	if g.under then g.under:Destroy() end
+	g.under = nil
 
 	local msh = Mesh(SURF_MAT)
 	mesh.Begin(msh, MATERIAL_TRIANGLES, #g.verts / 3)
@@ -261,6 +320,7 @@ local function writeBodyMesh(g, ent)
 	local lights = g.lights
 	local flat = not lights and bodyLight(g, ent)
 	local skybox3d = g.sky and shaderpack.skybox3d
+	local lift = iceLift(g)
 	local wx0, wy0, wz0, wx1, wy1, wz1 = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
 	for i, v in ipairs(g.verts) do
 		if ent then v = ent:LocalToWorld(v) end
@@ -271,7 +331,7 @@ local function writeBodyMesh(g, ent)
 			wx0, wy0, wz0 = math.min(wx0, w.x), math.min(wy0, w.y), math.min(wz0, w.z)
 			wx1, wy1, wz1 = math.max(wx1, w.x), math.max(wy1, w.y), math.max(wz1, w.z)
 		else
-			mesh.Position(v)
+			mesh.Position(Vector(v.x, v.y, v.z + lift))
 		end
 		mesh.TexCoord(0, 0, 0)
 		mesh.Color(murkByte, light[1], light[2], light[3])
@@ -650,9 +710,9 @@ local depthWanted = true
 local rainConstants = Matrix()
 local frameSun, frameLutWeight = Vector(0, 0, 1), 0
 
-local function drawBody(mat, g, msh, wall, wallInvW, wallInvH)
+local function drawBody(mat, g, msh, wall, wallInvW, wallInvH, frozenMode)
 	rainConstants:SetField(1, 2, g.openness)
-	rainConstants:SetField(2, 2, g.frozen and 1 or 0)
+	rainConstants:SetField(2, 2, frozenMode or g.frozen and 1 or 0)
 	rainConstants:SetField(2, 3, wallInvW)
 	rainConstants:SetField(2, 4, wallInvH)
 	mat:SetMatrix("$viewprojmat", rainConstants)
@@ -664,6 +724,376 @@ local function drawBody(mat, g, msh, wall, wallInvW, wallInvH)
 	mat:SetFloat("$c1_w", frameLutWeight * g.openness)
 	render.SetMaterial(mat)
 	msh:Draw()
+end
+
+local DAMAGED_MODE = 2
+
+local function clipLerp(poly, axis, value, sign)
+	local out = {}
+	local n = #poly
+	if n == 0 then return out end
+
+	local prev = poly[n]
+	local pin = sign * (prev[axis] - value) >= 0
+	for i = 1, n do
+		local cur = poly[i]
+		local cin = sign * (cur[axis] - value) >= 0
+		if cin ~= pin then
+			local t = (value - prev[axis]) / (cur[axis] - prev[axis])
+			local v = {}
+			for k = 1, #cur do
+				v[k] = prev[k] + (cur[k] - prev[k]) * t
+			end
+			out[#out + 1] = v
+		end
+		if cin then out[#out + 1] = cur end
+		prev, pin = cur, cin
+	end
+
+	return out
+end
+
+local function clipHalf(poly, ax, ay, nx, ny)
+	local out = {}
+	local n = #poly
+	if n == 0 then return out end
+
+	local prev = poly[n]
+	local pd = (prev[1] - ax) * nx + (prev[2] - ay) * ny
+	for i = 1, n do
+		local cur = poly[i]
+		local cd = (cur[1] - ax) * nx + (cur[2] - ay) * ny
+		if (cd >= 0) ~= (pd >= 0) then
+			local t = pd / (pd - cd)
+			local v = {}
+			for k = 1, #cur do
+				v[k] = prev[k] + (cur[k] - prev[k]) * t
+			end
+			out[#out + 1] = v
+		end
+		if cd >= 0 then out[#out + 1] = cur end
+		prev, pd = cur, cd
+	end
+
+	return out
+end
+
+local function tilePolys(g, x0, y0, x1, y1)
+	local verts, lights = g.verts, g.lights
+	local polys = {}
+	for i = 1, #verts, 3 do
+		local a, b, c = verts[i], verts[i + 1], verts[i + 2]
+		if math.max(a.x, b.x, c.x) > x0 and math.min(a.x, b.x, c.x) < x1 and math.max(a.y, b.y, c.y) > y0 and math.min(a.y, b.y, c.y) < y1 then
+			local poly = {}
+			for k = 0, 2 do
+				local v, l = verts[i + k], lights[i + k]
+				poly[k + 1] = { v.x, v.y, v.z, l[1], l[2], l[3] }
+			end
+			poly = clipLerp(clipLerp(clipLerp(clipLerp(poly, 1, x0, 1), 1, x1, -1), 2, y0, 1), 2, y1, -1)
+			if #poly >= 3 then polys[#polys + 1] = poly end
+		end
+	end
+
+	return polys
+end
+
+local MAX_POLY_TRIS, MAX_TILE_TRIS = 21000, 63000
+
+local polyPosition = Vector()
+
+local function fillPolys(msh, polys, first, last, tris, lift, uv, murkByte)
+	mesh.Begin(msh, MATERIAL_TRIANGLES, tris)
+	for p = first, last do
+		local poly = polys[p]
+		for k = 2, #poly - 1 do
+			for _, v in ipairs({ poly[1], poly[k], poly[k + 1] }) do
+				polyPosition:SetUnpacked(v[1], v[2], v[3] + lift)
+				mesh.Position(polyPosition)
+				if uv then
+					mesh.TexCoord(0, uv(v[1], v[2]))
+				else
+					mesh.TexCoord(0, 0, 0)
+				end
+				mesh.Color(murkByte, math.floor(v[4] + 0.5), math.floor(v[5] + 0.5), math.floor(v[6] + 0.5))
+				mesh.AdvanceVertex()
+			end
+		end
+	end
+	mesh.End()
+end
+
+local function writePolys(g, polys, lift, uv)
+	local out = {}
+	local murkByte = math.floor(g.murk / MURK_MAX * 255 + 0.5)
+	local first, total = 1, 0
+	while first <= #polys do
+		local tris, last = 0, first - 1
+		while last < #polys do
+			local add = math.max(#polys[last + 1] - 2, 0)
+			if tris + add > MAX_POLY_TRIS or total + tris + add > MAX_TILE_TRIS then break end
+			tris, last = tris + add, last + 1
+		end
+		if tris == 0 then break end
+
+		local msh = Mesh(SURF_MAT)
+		local ok, err = pcall(fillPolys, msh, polys, first, last, tris, lift, uv, murkByte)
+		if not ok then
+			pcall(mesh.End)
+			msh:Destroy()
+			ErrorNoHalt("[borealis] ice tile mesh failed: " .. tostring(err) .. "\n")
+			break
+		end
+		out[#out + 1] = msh
+		total = total + tris
+		first = last + 1
+	end
+
+	return out
+end
+
+local function destroyAll(list)
+	for _, m in ipairs(list or {}) do
+		m:Destroy()
+	end
+end
+
+local function destroyDamage(d)
+	destroyAll(d.mark)
+	destroyAll(d.ice)
+	destroyAll(d.holes)
+	destroyAll(d.markUnder)
+	destroyAll(d.iceUnder)
+	d.mark, d.ice, d.holes, d.markUnder, d.iceUnder = nil, nil, nil, nil, nil
+end
+
+local function polyBounds(polys)
+	local bounds = {}
+	for i, poly in ipairs(polys) do
+		local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+		for _, v in ipairs(poly) do
+			x0, y0, x1, y1 = math.min(x0, v[1]), math.min(y0, v[2]), math.max(x1, v[1]), math.max(y1, v[2])
+		end
+		bounds[i] = { x0, y0, x1, y1 }
+	end
+
+	return bounds
+end
+
+local HOLE_LEVEL_TOLERANCE = 4
+
+local function clipConvex(polys, bounds, p, z, out)
+	local hx0, hy0, hx1, hy1 = math.huge, math.huge, -math.huge, -math.huge
+	local area = 0
+	for k = 1, #p - 1, 2 do
+		local nk = k + 2 > #p and 1 or k + 2
+		hx0, hy0, hx1, hy1 = math.min(hx0, p[k]), math.min(hy0, p[k + 1]), math.max(hx1, p[k]), math.max(hy1, p[k + 1])
+		area = area + p[k] * p[nk + 1] - p[nk] * p[k + 1]
+	end
+	local turn = area >= 0 and 1 or -1
+
+	for i, poly in ipairs(polys) do
+		local b = bounds[i]
+		if b[3] > hx0 and b[1] < hx1 and b[4] > hy0 and b[2] < hy1 and (not z or math.abs(poly[1][3] - z) < HOLE_LEVEL_TOLERANCE) then
+			local piece = poly
+			for k = 1, #p - 1, 2 do
+				local nk = k + 2 > #p and 1 or k + 2
+				local ex, ey = p[nk] - p[k], p[nk + 1] - p[k + 1]
+				piece = clipHalf(piece, p[k], p[k + 1], -ey * turn, ex * turn)
+				if #piece < 3 then break end
+			end
+			if #piece >= 3 then out[#out + 1] = piece end
+		end
+	end
+end
+
+local function levelSolids(geometry, z)
+	for level, solids in pairs(geometry.solids) do
+		if math.abs(level - z) < HOLE_LEVEL_TOLERANCE then return solids end
+	end
+end
+
+local function buildIceMeshes(g, d, breaks, tx, ty, lift, slot)
+	local pieces = d.polys
+	if d.solids then
+		pieces = {}
+		for _, s in ipairs(d.solids) do
+			clipConvex(d.polys, d.bounds, s, nil, pieces)
+		end
+	end
+
+	return writePolys(g, pieces, lift, slot and function(x, y)
+		return breaks.AtlasUV(slot, tx, ty, x, y)
+	end)
+end
+
+local function buildHoleMeshes(g, d, geometry)
+	local out = {}
+	for _, h in ipairs(geometry.holes) do
+		clipConvex(d.polys, d.bounds, h.pts, h.z, out)
+	end
+
+	return writePolys(g, out, 0)
+end
+
+local function damageMeshes(g, under)
+	local ice = shaderpack.ice
+	local breaks = ice and ice.breaks
+	if not g.frozen or g.sky or not g.lights or not breaks or not breaks.VisualTiles then return end
+
+	local tiles = breaks.VisualTiles()
+	local cache = g.damageMeshes
+	if not cache then
+		if not next(tiles) then return end
+		cache = {}
+		g.damageMeshes = cache
+	end
+
+	for key, d in pairs(cache) do
+		if not tiles[key] then
+			destroyDamage(d)
+			cache[key] = nil
+		end
+	end
+
+	local out
+	local tile = breaks.TILE
+	local slots = breaks.AtlasSlots()
+	local lift = iceLift(g)
+	for key, vt in pairs(tiles) do
+		local d = cache[key]
+		if not d then
+			d = {}
+			local x0, y0 = vt.tx * tile, vt.ty * tile
+			if x0 < g.maxX and x0 + tile > g.minX and y0 < g.maxY and y0 + tile > g.minY then
+				d.polys = tilePolys(g, x0, y0, x0 + tile, y0 + tile)
+				d.bounds = polyBounds(d.polys)
+				if #d.polys > 0 then d.mark = writePolys(g, d.polys, lift) end
+			end
+			cache[key] = d
+		end
+		if d.mark then
+			local geometry = breaks.TileGeometry(vt)
+			local serial = geometry.holeSerial
+			if d.serial ~= serial then
+				destroyAll(d.holes)
+				d.holes = buildHoleMeshes(g, d, geometry)
+				d.solids = levelSolids(geometry, g.surfaceZ)
+				d.serial, d.built, d.builtUnder = serial, false, false
+			end
+
+			local slot = slots[key]
+			if under then
+				if not d.markUnder then d.markUnder = writePolys(g, d.polys, underLift()) end
+				if not d.builtUnder or d.slotUnder ~= slot then
+					destroyAll(d.iceUnder)
+					d.slotUnder = slot
+					d.iceUnder = buildIceMeshes(g, d, breaks, vt.tx, vt.ty, underLift(), slot)
+					d.builtUnder = true
+				end
+			elseif not d.built or d.slot ~= slot then
+				destroyAll(d.ice)
+				d.slot = slot
+				d.ice = buildIceMeshes(g, d, breaks, vt.tx, vt.ty, lift, slot)
+				d.built = true
+			end
+
+			out = out or {}
+			out[#out + 1] = d
+		end
+	end
+
+	return out
+end
+
+local MARK_BIT, UNDERSIDE_BIT = 1, 2
+
+local function stencilWrite(writeMask, ref)
+	render.SetStencilEnable(true)
+	render.SetStencilWriteMask(writeMask)
+	render.SetStencilTestMask(0)
+	render.SetStencilReferenceValue(ref)
+	render.SetStencilFailOperation(STENCIL_KEEP)
+	render.SetStencilZFailOperation(STENCIL_KEEP)
+	render.SetStencilPassOperation(STENCIL_REPLACE)
+	render.SetStencilCompareFunction(STENCIL_ALWAYS)
+end
+
+local function markUnderside(on)
+	if on then
+		stencilWrite(UNDERSIDE_BIT, UNDERSIDE_BIT)
+	else
+		render.SetStencilEnable(false)
+	end
+end
+
+local function drawMarks(damaged, markField, writeDepth)
+	render.OverrideDepthEnable(false, false)
+	render.OverrideDepthEnable(true, false)
+	render.OverrideColorWriteEnable(true, false)
+	render.OverrideAlphaWriteEnable(true, false)
+	render.SetMaterial(DEPTH_MAT or SURF_MAT)
+	for _, d in ipairs(damaged) do
+		for _, m in ipairs(d[markField]) do
+			m:Draw()
+		end
+	end
+	render.OverrideAlphaWriteEnable(false, false)
+	render.OverrideColorWriteEnable(false, false)
+	render.OverrideDepthEnable(false, false)
+	render.OverrideDepthEnable(true, writeDepth)
+end
+
+local function drawDamagedBody(g, damaged, wall, invW, invH, waveTex, writeDepth, under, markSolid)
+	local atlas = shaderpack.ice.breaks.AtlasTexture()
+	local markField, iceField, slotField = under and "markUnder" or "mark", under and "iceUnder" or "ice", under and "slotUnder" or "slot"
+
+	if not markSolid then render.ClearStencil() end
+	stencilWrite(MARK_BIT, MARK_BIT)
+	drawMarks(damaged, markField, writeDepth)
+
+	render.SetStencilTestMask(MARK_BIT)
+	render.SetStencilCompareFunction(STENCIL_NOTEQUAL)
+	if markSolid then
+		render.SetStencilWriteMask(UNDERSIDE_BIT)
+		render.SetStencilReferenceValue(MARK_BIT + UNDERSIDE_BIT)
+	else
+		render.SetStencilPassOperation(STENCIL_KEEP)
+	end
+	drawBody(SURF_MAT, g, under and underMesh(g) or g.mesh, wall, invW, invH)
+	render.SetStencilEnable(false)
+
+	if markSolid then markUnderside(true) end
+	for _, d in ipairs(damaged) do
+		if not (atlas and d[slotField]) then
+			for _, m in ipairs(d[iceField]) do
+				drawBody(SURF_MAT, g, m, wall, invW, invH)
+			end
+		end
+	end
+
+	if atlas then
+		SURF_MAT:SetTexture("$texture7", atlas)
+		for _, d in ipairs(damaged) do
+			if d[slotField] then
+				for _, m in ipairs(d[iceField]) do
+					drawBody(SURF_MAT, g, m, wall, invW, invH, DAMAGED_MODE)
+				end
+			end
+		end
+		SURF_MAT:SetTexture("$texture7", waveTex)
+	end
+
+	if markSolid then
+		stencilWrite(MARK_BIT, 0)
+		drawMarks(damaged, markField, writeDepth)
+		markUnderside(false)
+	end
+
+	for _, d in ipairs(damaged) do
+		for _, m in ipairs(d.holes) do
+			drawBody(SURF_MAT, g, m, wall, invW, invH, 0)
+		end
+	end
 end
 
 local function wallDrawable(w, pvs, skyVisible)
@@ -728,6 +1158,19 @@ local function drawFarSky(eyePos, pvs, writeDepth)
 	cam.End3D()
 end
 
+local function drawIceWalls(writeDepth)
+	local breaks = shaderpack.ice and shaderpack.ice.breaks
+	if not breaks or not breaks.DrawWalls then return end
+
+	breaks.DrawWalls()
+	if writeDepth and DEPTH_MAT and depthslices.BeginDepthWrite() then
+		cam.PushModelMatrix(IDENTITY_MATRIX, false)
+		breaks.DrawWallDepth(DEPTH_MAT)
+		cam.PopModelMatrix()
+		depthslices.EndDepthWrite()
+	end
+end
+
 local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	local pvs = visibleClusters(eyePos)
 	local skybox3d = shaderpack.skybox3d
@@ -749,7 +1192,10 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	end
 	if not anyDrawable then return false end
 
-	if not eyeUnderwater then depthslices.Capture() end
+	if not eyeUnderwater then
+		drawIceWalls(true)
+		depthslices.Capture()
+	end
 	local sun = sunDir()
 	local lut = procsky and procsky.GetLut and procsky.GetLut()
 	local lutWeight = lut and 1 - shaderpack.Overcast() or 0
@@ -786,8 +1232,20 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 
 	render.OverrideDepthEnable(true, writeDepth)
 	cam.PushModelMatrix(IDENTITY_MATRIX, false)
+	if eyeUnderwater then render.ClearStencil() end
 	for _, g in pairs(meshes) do
-		if bodyDrawable(g, pvs, skyVisible) then drawBody(SURF_MAT, g, g.mesh, g.sky and "vgui/black" or wallTex, invW, invH) end
+		if bodyDrawable(g, pvs, skyVisible) then
+			local wall = g.sky and "vgui/black" or wallTex
+			local damaged = damageMeshes(g, eyeUnderwater)
+			local solidBelow = eyeUnderwater and g.frozen and not g.sky
+			if damaged then
+				drawDamagedBody(g, damaged, wall, invW, invH, waveRT or "vgui/black", writeDepth, eyeUnderwater, solidBelow)
+			else
+				if solidBelow then markUnderside(true) end
+				drawBody(SURF_MAT, g, eyeUnderwater and underMesh(g) or g.mesh, wall, invW, invH)
+				if solidBelow then markUnderside(false) end
+			end
+		end
 	end
 	for _, w in pairs(walls) do
 		if wallDrawable(w, pvs, skyVisible) then drawBody(WALL_MAT, w.parent, w.mesh, w.sky and "vgui/black" or wallTex, invW, invH) end
@@ -963,7 +1421,17 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 			ProtectedCall(drawAbove)
 		end
 
-		drawSurface(eyePos, true, false)
+		local drawn = drawSurface(eyePos, true, false)
+		render.SetStencilEnable(drawn)
+		render.SetStencilWriteMask(0)
+		render.SetStencilTestMask(UNDERSIDE_BIT)
+		render.SetStencilReferenceValue(0)
+		render.SetStencilFailOperation(STENCIL_KEEP)
+		render.SetStencilZFailOperation(STENCIL_KEEP)
+		render.SetStencilPassOperation(STENCIL_KEEP)
+		render.SetStencilCompareFunction(STENCIL_EQUAL)
+		drawIceWalls(false)
+		render.SetStencilEnable(false)
 	end
 
 	depthslices.Invalidate()

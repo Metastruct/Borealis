@@ -1445,7 +1445,24 @@ local function buildWorld(tab, w, h)
 		child.Grouped = true
 		child.IsLive = function() return ice.enabled_cvar:GetBool() end
 
-		branch = { from = bodyY + rowH - px(4), stub = bodyY + rowH + math.floor(rowH / 2), h = rowH * 2 + px(4) }
+		branch = { from = bodyY + rowH - px(4), stubs = { bodyY + rowH + math.floor(rowH / 2) }, h = rowH * 2 + px(4) }
+
+		local refreeze = ice.breaks and ice.breaks.refreeze_cvar
+		if refreeze then
+			local sliderY = bodyY + rowH * 2 + px(4)
+			local slider = vgui.Create("BorealisSlider", tab)
+			slider:Setup("Refreeze", 0, 1800, 0, refreeze, "Set how long broken ice takes to freeze over")
+			slider.Grouped = true
+			slider.Format = function(seconds) return seconds < 30 and "NEVER" or math.max(1, math.Round(seconds / 60)) .. " MIN" end
+			slider.OnCommit = function(_, seconds) control("refreeze", tostring(math.Round(seconds / 60) * 60)) end
+			slider.IsLive = function() return ice.enabled_cvar:GetBool() end
+			slider:SetPos(rx + indent, sliderY)
+			slider:SetSize(colW - indent - px(6), sliderH)
+			lock(slider)
+
+			branch.stubs[2] = sliderY + math.floor(H.body / 2)
+			branch.h = branch.h + sliderH + px(8)
+		end
 	end
 
 	function tab:Paint()
@@ -1456,8 +1473,10 @@ local function buildWorld(tab, w, h)
 			local t = px(2)
 			local bx = rx + px(10)
 			rect(rx, bodyY, colW, branch.h, GROUP.fill)
-			rect(bx, branch.from, t, branch.stub - branch.from + t, GROUP.line)
-			rect(bx, branch.stub, rx + indent - px(2) - bx, t, GROUP.line)
+			rect(bx, branch.from, t, branch.stubs[#branch.stubs] - branch.from + t, GROUP.line)
+			for _, stub in ipairs(branch.stubs) do
+				rect(bx, stub, rx + indent - px(2) - bx, t, GROUP.line)
+			end
 		end
 		if not admin then say("ONLY ADMINS CAN CHANGE THESE SETTINGS", FONT.small, 0, h - H.small, COL.amber) end
 	end

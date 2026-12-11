@@ -4,7 +4,7 @@ shaderpack.ice = ice
 local bspdata = bspdata
 
 local CLASS = "borealis_ice"
-local HEIGHT_OFFSET, THICKNESS = 2, 12
+local HEIGHT_OFFSET, THICKNESS = 3, 30
 local BODY_CELL = 4096
 local PHYSICS_RETRY = 1
 local SKY_OFFSET, SKY_LENGTH = 4, 32768
@@ -170,7 +170,7 @@ function ice.FaceFreezes(face)
 	return frozenFaces[faceKey(face.poly)] == true
 end
 
-local bodies
+local bodies, bodyPolys
 
 function ice.Bodies()
 	if bodies then return bodies end
@@ -183,8 +183,8 @@ function ice.Bodies()
 	end
 
 	local find = connect(polys)
-	bodies = {}
-	local bodyOf = {}
+	bodies, bodyPolys = {}, {}
+	local bodyOf, polysOf = {}, {}
 	for i, poly in ipairs(polys) do
 		local hull = {}
 		local sumX, sumY = 0, 0
@@ -200,13 +200,25 @@ function ice.Bodies()
 			body = {}
 			bodyOf[key] = body
 			bodies[#bodies + 1] = body
+			polysOf[body] = {}
+			bodyPolys[#bodies] = polysOf[body]
 		end
 
 		body[#body + 1] = hull
+		local owned = polysOf[body]
+		owned[#owned + 1] = poly
 	end
 
 	return bodies
 end
+
+function ice.BodyPolys()
+	ice.Bodies()
+
+	return bodyPolys
+end
+
+ice.HEIGHT_OFFSET, ice.THICKNESS = HEIGHT_OFFSET, THICKNESS
 
 local ENT = {
 	Type = "anim",
@@ -221,31 +233,60 @@ function ENT:SetupDataTables()
 	self:NetworkVar("Int", 0, "Body")
 end
 
-function ENT:Initialize()
-	local hulls = ice.Bodies()[self:GetBody()]
-	if not hulls then
-		if SERVER then self:Remove() end
-
-		return
-	end
+function ENT:BuildPhysics()
+	local body = self:GetBody()
+	local breaks = ice.breaks
+	local hulls = breaks and breaks.Hulls(body) or ice.Bodies()[body]
+	self.breaksVersion = breaks and breaks.BodyVersion(body)
 
 	local surface = SLIPPERY:GetBool() and SURFACE or GRIP_SURFACE
+	local signature = breaks and surface .. breaks.HullSignature(hulls)
+	if signature and signature == self.hullSignature and IsValid(self:GetPhysicsObject()) then return end
+	self.hullSignature = signature
+
 	self:PhysicsInitMultiConvex(hulls, util.GetSurfaceIndex(surface) >= 0 and surface or "ice")
 	self:SetSolid(SOLID_VPHYSICS)
 	self:SetMoveType(MOVETYPE_NONE)
 	self:EnableCustomCollisions(true)
-	self:DrawShadow(false)
 
 	local phys = self:GetPhysicsObject()
 	if IsValid(phys) then
 		phys:EnableMotion(false)
 	end
+
+	local _, maxs = self:WorldSpaceAABB()
+	self.blastTarget, self.top = self:WorldSpaceCenter(), maxs.z
+end
+
+function ENT:Initialize()
+	if not ice.Bodies()[self:GetBody()] then
+		if SERVER then self:Remove() end
+
+		return
+	end
+
+	self:DrawShadow(false)
+	self:BuildPhysics()
+end
+
+local BLAST_NORMAL = Vector(0, 0, 1)
+
+function ENT:TestCollision(start, delta)
+	local target = self.blastTarget
+	if not target then return true end
+
+	local ex, ey, ez = start.x + delta.x - target.x, start.y + delta.y - target.y, start.z + delta.z - target.z
+	if ex * ex + ey * ey + ez * ez > 1 then return true end
+
+	local f = math.min(math.abs(start.z - self.top) / math.max(delta:Length(), 1), 1)
+
+	return { HitPos = start + delta * f, Fraction = f, Normal = BLAST_NORMAL }
 end
 
 if CLIENT then
 	function ENT:Think()
-		if not IsValid(self:GetPhysicsObject()) then
-			self:Initialize()
+		if not IsValid(self:GetPhysicsObject()) and ice.Bodies()[self:GetBody()] then
+			self:BuildPhysics()
 		end
 
 		self:SetNextClientThink(CurTime() + PHYSICS_RETRY)
@@ -405,6 +446,13 @@ if CLIENT then
 		end
 	end
 
+	local function drawCheapMeshes()
+		render.SetMaterial(CHEAP_MAT)
+		for _, m in ipairs(cheapMeshes) do
+			m:Draw()
+		end
+	end
+
 	hook.Add("PostDrawTranslucentRenderables", "borealis_ice_cheap", function(depth, skybox, skybox3d)
 		if depth or skybox or skybox3d or not shaderpack.ViewAllowed() then return end
 
@@ -418,9 +466,10 @@ if CLIENT then
 		local gain = 2 * (foliage and foliage.WorldLightScale and foliage.WorldLightScale() or 1)
 		render.SuppressEngineLighting(true)
 		render.ResetModelLighting(cheapLight.x * gain, cheapLight.y * gain, cheapLight.z * gain)
-		render.SetMaterial(CHEAP_MAT)
-		for _, m in ipairs(cheapMeshes) do
-			m:Draw()
+		if ice.breaks then
+			ice.breaks.DrawCheap(drawCheapMeshes)
+		else
+			drawCheapMeshes()
 		end
 		render.SuppressEngineLighting(false)
 	end)
@@ -461,6 +510,7 @@ local function spawn()
 		e:Remove()
 	end
 
+	if ice.breaks then ice.breaks.Reset() end
 	if not ice.Active() then return end
 
 	for i in ipairs(ice.Bodies()) do

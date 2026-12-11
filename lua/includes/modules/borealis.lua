@@ -24,6 +24,7 @@ local FILES = {
 	"liquids/sh_wakes",
 	"liquids/sh_water",
 	"liquids/sh_ice",
+	"liquids/sh_ice_breaks",
 	"foliage/cl_foliage",
 	"foliage/sh_grass",
 	"foliage/sh_seagrass",

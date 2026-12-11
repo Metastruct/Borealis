@@ -43,6 +43,15 @@ local ACTIONS = {
 		print(string.format("%s %s: %s", name, value, reason))
 		convar:SetBool(value == "1")
 	end,
+	refreeze = function(arg, reason)
+		local seconds = tonumber(arg)
+		local convar = GetConVar("sv_borealis_ice_refreeze")
+		if not seconds or not convar then return end
+
+		seconds = math.Clamp(math.Round(seconds), 0, 86400)
+		print(string.format("sv_borealis_ice_refreeze %d: %s", seconds, reason))
+		convar:SetInt(seconds)
+	end,
 	weather = function(arg, reason)
 		local name, intensity = arg:match("^(%S*)%s*(%S*)$")
 		if not name then return end
