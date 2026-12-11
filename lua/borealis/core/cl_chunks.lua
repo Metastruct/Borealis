@@ -196,16 +196,20 @@ end
 
 function Grid:Visible(v)
 	local eye, fwd, right, up, tanH, tanV = v.eye, v.fwd, v.right, v.up, v.tanH, v.tanV
+	local ex, ey, ez = eye.x, eye.y, eye.z
+	local fwx, fwy, fwz = fwd.x, fwd.y, fwd.z
+	local rx, ry, rz = right.x, right.y, right.z
+	local ux, uy, uz = up.x, up.y, up.z
 	local kH, kV = math.sqrt(1 + tanH * tanH), math.sqrt(1 + tanV * tanV)
 	local size, radius, pad = self.size, self.radius, self.pad
 	local half = size * 0.5
 	local gridChunks, visible = self.chunks, self.visible
 	local n = math.ceil(radius / size)
-	local ecx, ecy = math.floor(eye.x / size), math.floor(eye.y / size)
+	local ecx, ecy = math.floor(ex / size), math.floor(ey / size)
 	local nvis = 0
 	for cy = ecy - n, ecy + n do
 		for cx = ecx - n, ecx + n do
-			local ddx, ddy = cx * size + half - eye.x, cy * size + half - eye.y
+			local ddx, ddy = cx * size + half - ex, cy * size + half - ey
 			local dist = math.sqrt(ddx * ddx + ddy * ddy)
 			if dist - half * 1.42 < radius then
 				local key = chunks.Key(cx, cy)
@@ -216,11 +220,11 @@ function Grid:Visible(v)
 					self.queue[#self.queue + 1] = ch
 					self.queueDirty = true
 				elseif ch.built and ch.cost > 0 then
-					local ddz, r = ch.cz - eye.z, ch.radius + pad
-					local fz = ddx * fwd.x + ddy * fwd.y + ddz * fwd.z
+					local ddz, r = ch.cz - ez, ch.radius + pad
+					local fz = ddx * fwx + ddy * fwy + ddz * fwz
 					if fz > -r then
-						local fx = ddx * right.x + ddy * right.y + ddz * right.z
-						local fy = ddx * up.x + ddy * up.y + ddz * up.z
+						local fx = ddx * rx + ddy * ry + ddz * rz
+						local fy = ddx * ux + ddy * uy + ddz * uz
 						if math.abs(fx) < fz * tanH + r * kH and math.abs(fy) < fz * tanV + r * kV then
 							ch.drawDist = dist
 							nvis = nvis + 1
