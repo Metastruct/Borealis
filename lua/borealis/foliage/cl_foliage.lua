@@ -371,14 +371,17 @@ function Layer:draw(sky3d)
 	local grid = self.grid
 	if grid.paused or not grid.ready or sky3d or not shaderpack.ViewAllowed() then return end
 	local MAT, DEPTH_MAT = self.mat, self.depthMat
-	local v = chunks.View()
-	local eye, fwd, amb = v.eye, v.fwd, v.amb
-	local time = CurTime() * (self.cfg.timeScale or 1) % (self.cfg.timeWrap or 1000)
-
 	if math.abs(MAT:GetFloat("$c1_w") - self.fadeStart) > 1 then
 		self.cfg.palette(MAT, DEPTH_MAT)
 		self:SetDistance(self.radius)
 	end
+
+	local v = chunks.View()
+	local visible = grid:Visible(v)
+	if #visible == 0 then return end
+
+	local eye, fwd, amb = v.eye, v.fwd, v.amb
+	local time = CurTime() * (self.cfg.timeScale or 1) % (self.cfg.timeWrap or 1000)
 
 	setConstant(MAT, "$c0", eye.x, eye.y, eye.z, time)
 	MAT:SetFloat("$c1_y", packColor(amb.x * FILL_K, amb.y * FILL_K, amb.z * FILL_K))
@@ -403,8 +406,6 @@ function Layer:draw(sky3d)
 		m:SetMatrix("$viewprojmat", skyConstants)
 	end
 	render.SetMaterial(MAT)
-
-	local visible = grid:Visible(v)
 
 	local pvsFilter = self.pvsFilter
 	pvsFilter:SetEye(eye)
