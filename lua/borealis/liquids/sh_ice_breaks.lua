@@ -18,6 +18,7 @@ local AIM_REACH = 16384
 local BLAST_RADIUS_MIN, BLAST_RADIUS_MAX = 32, 400
 local SPIKE_COS = 0.85
 local MIN_HULL_AREA = 1
+local MAX_BODY_HULLS, MAX_BODY_VERTS, MAX_HULL_SCALE = 2048, 24576, 4096
 local WAKE_HEIGHT = 96
 local SWIM_DEPTH = 4096
 local BREAK_SOUNDS = { "physics/glass/glass_largesheet_break1.wav", "physics/glass/glass_largesheet_break2.wav", "physics/glass/glass_largesheet_break3.wav" }
@@ -427,16 +428,34 @@ local function addHull(out, pts, z)
 	out[#out + 1] = hull
 end
 
-local function splitPoly(poly, box, broken, bx0, by0, bx1, by1, out)
+local function coarseCells(broken, scale)
+	if scale == 1 then return broken end
+
+	local coarse = {}
+	for key, hit in pairs(broken) do
+		if hit then
+			local cx, cy = floor(key / 65536) - 32768, key % 65536 - 32768
+			coarse[cellKey(floor(cx / scale), floor(cy / scale))] = true
+		end
+	end
+
+	return coarse
+end
+
+local function splitPoly(poly, box, broken, bx0, by0, bx1, by1, scale, limit, out)
 	local pts = {}
 	for _, v in ipairs(poly) do
 		pts[#pts + 1] = v.x
 		pts[#pts + 1] = v.y
 	end
 
+	local size = CELL * scale
+	broken = coarseCells(broken, scale)
+	bx0, by0, bx1, by1 = floor(bx0 / scale), floor(by0 / scale), floor(bx1 / scale), floor(by1 / scale)
+
 	local z = box[5]
 	local px0, py0, px1, py1 = box[1] - 1, box[2] - 1, box[3] + 1, box[4] + 1
-	local ax0, ay0, ax1, ay1 = bx0 * CELL, by0 * CELL, (bx1 + 1) * CELL, (by1 + 1) * CELL
+	local ax0, ay0, ax1, ay1 = bx0 * size, by0 * size, (bx1 + 1) * size, (by1 + 1) * size
 	addHull(out, clipRect(pts, px0, py0, px1, ay0), z)
 	addHull(out, clipRect(pts, px0, ay1, px1, py1), z)
 	addHull(out, clipRect(pts, px0, ay0, ax0, ay1), z)
@@ -449,6 +468,8 @@ local function splitPoly(poly, box, broken, bx0, by0, bx1, by1, out)
 	end
 
 	for j = 0, h - 1 do
+		if #out > limit then return end
+
 		for i = 0, w - 1 do
 			if free(i, j) then
 				local i2 = i
@@ -473,28 +494,53 @@ local function splitPoly(poly, box, broken, bx0, by0, bx1, by1, out)
 					end
 				end
 
-				addHull(out, clipRect(pts, (bx0 + i) * CELL, (by0 + j) * CELL, (bx0 + i2 + 1) * CELL, (by0 + j2 + 1) * CELL), z)
+				addHull(out, clipRect(pts, (bx0 + i) * size, (by0 + j) * size, (bx0 + i2 + 1) * size, (by0 + j2 + 1) * size), z)
 			end
 		end
 	end
+end
+
+local function buildHulls(polys, hulls, touched, scale, limit)
+	local out, verts = {}, 0
+	for i, poly in ipairs(polys) do
+		local first = #out + 1
+		local t = touched[i]
+		if t then
+			splitPoly(poly, t[1], t[2], t[3], t[4], t[5], t[6], scale, limit, out)
+		else
+			out[#out + 1] = hulls[i]
+		end
+
+		for k = first, #out do
+			verts = verts + #out[k]
+		end
+		if #out > limit or verts > limit * MAX_BODY_VERTS / MAX_BODY_HULLS then return end
+	end
+
+	return out
 end
 
 function breaks.Hulls(b)
 	local hulls = ice.Bodies()[b]
 	if not hulls or #list == 0 then return hulls end
 
-	local out = {}
-	for i, poly in ipairs(ice.BodyPolys()[b]) do
+	local polys = ice.BodyPolys()[b]
+	local touched = {}
+	for i, poly in ipairs(polys) do
 		local box = polyBox(poly)
 		local broken, bx0, by0, bx1, by1 = breaks.BrokenCells(box[1], box[2], box[3], box[4], box[5])
-		if broken then
-			splitPoly(poly, box, broken, bx0, by0, bx1, by1, out)
-		else
-			out[#out + 1] = hulls[i]
-		end
+		if broken then touched[i] = { box, broken, bx0, by0, bx1, by1 } end
 	end
 
-	return out
+	local scale = 1
+	while scale < MAX_HULL_SCALE do
+		local out = buildHulls(polys, hulls, touched, scale, MAX_BODY_HULLS)
+		if out then return out end
+
+		scale = scale * 2
+	end
+
+	return buildHulls(polys, hulls, touched, MAX_HULL_SCALE, math.huge)
 end
 
 function breaks.HullSignature(hulls)
