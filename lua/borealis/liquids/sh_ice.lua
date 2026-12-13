@@ -244,6 +244,7 @@ function ENT:BuildPhysics()
 	if signature and signature == self.hullSignature and IsValid(self:GetPhysicsObject()) then return end
 	self.hullSignature = signature
 
+	self:PhysicsDestroy()
 	self:PhysicsInitMultiConvex(hulls, util.GetSurfaceIndex(surface) >= 0 and surface or "ice")
 	self:SetSolid(SOLID_VPHYSICS)
 	self:SetMoveType(MOVETYPE_NONE)
