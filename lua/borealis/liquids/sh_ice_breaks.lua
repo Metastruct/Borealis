@@ -14,6 +14,7 @@ local CHUNK = 64
 local REBUILD_INTERVAL = 0.1
 local REFREEZE_INTERVAL = 1
 local BULLET_MERGE, BLAST_MERGE = 4, 16
+local AIM_REACH = 16384
 local BLAST_RADIUS_MIN, BLAST_RADIUS_MAX = 32, 400
 local SPIKE_COS = 0.85
 local MIN_HULL_AREA = 1
@@ -1983,11 +1984,31 @@ function breaks.Reset()
 	net.Broadcast()
 end
 
+local function damagePosition(ent, dmg)
+	local pos = dmg:GetDamagePosition()
+	if not pos:IsZero() then return pos end
+
+	local attacker = dmg:GetAttacker()
+	if not IsValid(attacker) or not attacker.GetAimVector then return end
+
+	local start = attacker:EyePos()
+	local tr = util.TraceLine({
+		start = start,
+		endpos = start + attacker:GetAimVector() * AIM_REACH,
+		filter = function(e) return e == ent end,
+		ignoreworld = true,
+	})
+	if tr.Entity == ent then return tr.HitPos end
+end
+
 hook.Add("EntityTakeDamage", NET, function(ent, dmg)
 	if ent:GetClass() ~= CLASS then return end
 
 	local kind = kindOf(dmg:GetDamageType())
-	if kind then breaks.Hit(ent, kind, dmg:GetDamagePosition(), dmg:GetDamage(), dmg:GetDamageForce()) end
+	if not kind then return end
+
+	local pos = damagePosition(ent, dmg)
+	if pos then breaks.Hit(ent, kind, pos, dmg:GetDamage(), dmg:GetDamageForce()) end
 end)
 
 hook.Add("Think", NET, function()
