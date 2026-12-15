@@ -1034,6 +1034,7 @@ if CLIENT then
 
 	local HOLE_MAT = CreateMaterial("borealis_ice_hole", "UnlitGeneric", {
 		["$basetexture"] = "vgui/white",
+		["$nocull"] = 1,
 	})
 	local CRACK_MAT = CreateMaterial("borealis_ice_crack", "VertexLitGeneric", {
 		["$basetexture"] = "vgui/white",
