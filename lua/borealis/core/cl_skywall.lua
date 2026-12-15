@@ -8,7 +8,8 @@ local RT_FLAGS = 1 + 4 + 8
 local NO_TEXTURE = "vgui/black"
 local IDENTITY = Matrix()
 
-local meshes, mat, rt, renderedKey
+local meshes, mat, rt, renderedKey, skyTris
+local extras = {}
 local invW, invH = 0, 0
 
 local function destroy()
@@ -32,7 +33,15 @@ local function build()
 	})
 
 	meshes = {}
-	local tris = bspdata.SkyTriangles()
+	renderedKey = nil
+	skyTris = skyTris or bspdata.SkyTriangles()
+	local tris = skyTris
+	if next(extras) then
+		tris = table.Copy(skyTris)
+		for _, extra in pairs(extras) do
+			table.Add(tris, extra)
+		end
+	end
 	local total = #tris / 9
 	local pos = Vector()
 	for first = 0, total - 1, MESH_TRIS do
@@ -84,6 +93,11 @@ end
 
 function skywall.InvSize()
 	return invW, invH
+end
+
+function skywall.SetExtra(name, tris)
+	extras[name] = tris
+	if meshes then build() end
 end
 
 shaderpack.AfterWorld("borealis_skywall", function()

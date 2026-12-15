@@ -1009,6 +1009,48 @@ function bspdata.SkyTriangles()
 	return out
 end
 
+function bspdata.SkyPlaneFaces()
+	local f, lump = openLumps()
+	if not f then return {} end
+
+	local PLANES, VERTS, TEXINFO, FACES = lump(1), lump(3), lump(6), lump(7)
+	local EDGES, SURFEDGES, MODELS = lump(12), lump(13), lump(14)
+	f:Close()
+
+	local skyFlags = bit.bor(SURF_SKY, SURF_SKY2D)
+	local skipFlags = bit.bor(skyFlags, SURF_NODRAW, SURF_SKIP, SURF_HINT, SURF_TRIGGER, SURF_WARP)
+	local firstface = i32(MODELS, 41)
+	local lastface = firstface + i32(MODELS, 45) - 1
+	local skyPlanes = {}
+	for fi = firstface, lastface do
+		local p = fi * 56 + 1
+		local ti = i16(FACES, p + 10)
+		if ti >= 0 and bit.band(i32(TEXINFO, ti * 72 + 65), skyFlags) ~= 0 then skyPlanes[u16(FACES, p)] = true end
+	end
+
+	local out = {}
+	for fi = firstface, lastface do
+		local p = fi * 56 + 1
+		local ti = i16(FACES, p + 10)
+		local plane = u16(FACES, p)
+		if ti >= 0 and skyPlanes[plane] and i16(FACES, p + 12) < 0 and bit.band(i32(TEXINFO, ti * 72 + 65), skipFlags) == 0 then
+			local pp = plane * 20 + 1
+			local firstedge, numedges = i32(FACES, p + 4), i16(FACES, p + 8)
+			local poly = {}
+			for n = 0, numedges - 1 do
+				local se = i32(SURFEDGES, (firstedge + n) * 4 + 1)
+				local vi = se >= 0 and u16(EDGES, se * 4 + 1) or u16(EDGES, -se * 4 + 3)
+				local vp = vi * 12 + 1
+				poly[n + 1] = Vector(f32(VERTS, vp), f32(VERTS, vp + 4), f32(VERTS, vp + 8))
+			end
+
+			out[#out + 1] = { normal = Vector(f32(PLANES, pp), f32(PLANES, pp + 4), f32(PLANES, pp + 8)), poly = poly }
+		end
+	end
+
+	return out
+end
+
 local function readStaticProps()
 	local f, lump = openLumps()
 	if not f then return {}, {} end

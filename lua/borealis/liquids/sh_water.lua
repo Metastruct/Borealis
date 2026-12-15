@@ -14,6 +14,9 @@ local procsky, bspdata, depthslices, cover = shaderpack.procsky, bspdata, shader
 require("skyboxer")
 
 local MURK_REF_FOG_END, MURK_MIN, MURK_MAX = 1000, 0.25, 4
+local WATER_ABSORB = Vector(4, 1.5, 0.9) * 0.001
+local MATERIAL_TINT = 0.5
+local DEFAULT_FOG = { absorb = WATER_ABSORB, tint = { 0, 0, 0, 0 }, reflect = Vector(1, 1, 1) }
 
 local WATER_ENABLED = CreateClientConVar("borealis_water", "1", true, false, "draw the custom water surface and underwater effects")
 
@@ -133,9 +136,43 @@ local function rememberOriginal(mat)
 		}
 		surfacewater.originals[name] = original
 	end
+	if original.fogcolor == nil then
+		original.fogcolor = mat:GetVector("$fogcolor") or false
+		original.reflecttint = mat:GetVector("$reflecttint") or false
+	end
+
+	return original
+end
+
+local function luma(v)
+	return 0.2126 * v.x + 0.7152 * v.y + 0.0722 * v.z
+end
+
+local function fogAbsorb(color)
+	local function density(c)
+		return -math.log(math.Clamp(math.max(c, 0) ^ 2.2, 0.02, 0.98))
+	end
+
+	local d = Vector(density(color.x), density(color.y), density(color.z))
+	local mean = (WATER_ABSORB.x + WATER_ABSORB.y + WATER_ABSORB.z) / (d.x + d.y + d.z)
+
+	return LerpVector(MATERIAL_TINT, WATER_ABSORB, d * mean)
+end
+
+local function waterFog(original)
+	if not original then return DEFAULT_FOG end
 
 	local fogEnd = original.fogend
-	return fogEnd and fogEnd > 0 and fogEnd < 1e5 and fogEnd or nil
+	local murk = fogEnd and fogEnd > 0 and fogEnd < 1e5 and math.Clamp(MURK_REF_FOG_END / fogEnd, MURK_MIN, MURK_MAX) or 1
+	local color = original.fogcolor
+	local brightness = color and luma(color) or 0
+	local reflect = original.reflecttint
+
+	return {
+		absorb = (brightness > 0 and fogAbsorb(color) or WATER_ABSORB) * murk,
+		tint = brightness > 0 and { color.x / brightness, color.y / brightness, color.z / brightness, MATERIAL_TINT } or DEFAULT_FOG.tint,
+		reflect = reflect and LerpVector(MATERIAL_TINT, DEFAULT_FOG.reflect, reflect) or DEFAULT_FOG.reflect,
+	}
 end
 
 local function restoreWaterMaterials()
@@ -152,10 +189,11 @@ end
 
 local MATERIAL_VAR_TRANSLUCENT = 2097152
 local function prepareWaterBodyMaterials(matNames)
-	local fogEnd
+	local above, below
 	for _, surfaceMatName in ipairs(matNames) do
 		local surfaceMat = Material(surfaceMatName)
-		fogEnd = fogEnd or rememberOriginal(surfaceMat)
+		local original = rememberOriginal(surfaceMat)
+		above = above or original
 		surfaceMat:SetInt("$forcecheap", 1)
 		surfaceMat:SetInt("$forceexpensive", 0)
 
@@ -167,8 +205,8 @@ local function prepareWaterBodyMaterials(matNames)
 		if not underWaterMatName or underWaterMatName == "" then continue end
 
 		local underWaterMat = Material(underWaterMatName)
-		local bottomFogEnd = rememberOriginal(underWaterMat)
-		fogEnd = fogEnd or bottomFogEnd
+		local bottom = rememberOriginal(underWaterMat)
+		if original == above then below = bottom end
 		underWaterMat:SetInt("$fogend", 1e6)
 		underWaterMat:SetString("$underwateroverlay", "")
 
@@ -179,7 +217,7 @@ local function prepareWaterBodyMaterials(matNames)
 		underWaterMat:SetInt("$flags", bit.bor(underWaterMat:GetInt("$flags"), 4, MATERIAL_VAR_TRANSLUCENT))
 	end
 
-	return fogEnd
+	return above, below or above
 end
 
 local SURF_MAT, WALL_MAT, DEPTH_MAT
@@ -275,7 +313,6 @@ local underPosition = Vector()
 
 local function fillUnderMesh(msh, g)
 	local lift = underLift()
-	local murkByte = math.floor(g.murk / MURK_MAX * 255 + 0.5)
 	local lights = g.lights
 	mesh.Begin(msh, MATERIAL_TRIANGLES, #g.verts / 3)
 	for i, v in ipairs(g.verts) do
@@ -283,7 +320,7 @@ local function fillUnderMesh(msh, g)
 		underPosition:SetUnpacked(v.x, v.y, v.z + lift)
 		mesh.Position(underPosition)
 		mesh.TexCoord(0, 0, 0)
-		mesh.Color(murkByte, light[1], light[2], light[3])
+		mesh.Color(0, light[1], light[2], light[3])
 		mesh.AdvanceVertex()
 	end
 	mesh.End()
@@ -315,7 +352,6 @@ local function writeBodyMesh(g, ent)
 
 	local msh = Mesh(SURF_MAT)
 	mesh.Begin(msh, MATERIAL_TRIANGLES, #g.verts / 3)
-	local murkByte = math.floor(g.murk / MURK_MAX * 255 + 0.5)
 	local minX, minY, maxX, maxY, maxZ = math.huge, math.huge, -math.huge, -math.huge, -math.huge
 	local lights = g.lights
 	local flat = not lights and bodyLight(g, ent)
@@ -334,7 +370,7 @@ local function writeBodyMesh(g, ent)
 			mesh.Position(Vector(v.x, v.y, v.z + lift))
 		end
 		mesh.TexCoord(0, 0, 0)
-		mesh.Color(murkByte, light[1], light[2], light[3])
+		mesh.Color(0, light[1], light[2], light[3])
 		mesh.AdvanceVertex()
 		minX, minY = math.min(minX, v.x), math.min(minY, v.y)
 		maxX, maxY, maxZ = math.max(maxX, v.x), math.max(maxY, v.y), math.max(maxZ, v.z)
@@ -353,7 +389,6 @@ local function writeWallMesh(w, ent)
 
 	local msh = Mesh(SURF_MAT)
 	mesh.Begin(msh, MATERIAL_TRIANGLES, #w.verts / 3)
-	local murkByte = math.floor(w.parent.murk / MURK_MAX * 255 + 0.5)
 	local light = bodyLight(w, ent)
 	local skybox3d = w.sky and shaderpack.skybox3d
 	local angles = ent and ent:GetAngles()
@@ -372,7 +407,7 @@ local function writeWallMesh(w, ent)
 		end
 		mesh.Position(v)
 		mesh.TexCoord(0, math.atan2(n.y, n.x), n.z)
-		mesh.Color(murkByte, light[1], light[2], light[3])
+		mesh.Color(0, light[1], light[2], light[3])
 		mesh.AdvanceVertex()
 	end
 
@@ -382,6 +417,46 @@ local function writeWallMesh(w, ent)
 end
 
 local WATER_SURFACEPROPS = { water = true, slime = true, wade = true }
+
+local function skySeamTriangles()
+	local reach = 16
+	local tris = {}
+	for _, face in ipairs(bspdata.SkyPlaneFaces()) do
+		local centre, top = Vector(), -math.huge
+		for _, v in ipairs(face.poly) do
+			centre:Add(v)
+			top = math.max(top, v.z)
+		end
+		centre:Div(#face.poly)
+
+		local surface
+		for _, g in pairs(meshes) do
+			if not g.sky and g.model == 0 and g.surfaceZ and top <= g.surfaceZ + 1
+				and centre.x >= g.minX - reach and centre.x <= g.maxX + reach and centre.y >= g.minY - reach and centre.y <= g.maxY + reach then
+				surface = g.surfaceZ
+			end
+		end
+
+		local behind = centre - face.normal * reach
+		local skyWater = false
+		for _, g in pairs(surface and meshes or {}) do
+			local b = g.worldBox
+			if b and behind.x >= b[1] and behind.x <= b[4] and behind.y >= b[2] and behind.y <= b[5] and math.abs(b[6] - surface) <= reach then skyWater = true end
+		end
+
+		if skyWater then
+			for n = 2, #face.poly - 1 do
+				for _, v in ipairs({ face.poly[1], face.poly[n], face.poly[n + 1] }) do
+					tris[#tris + 1] = v.x
+					tris[#tris + 1] = v.y
+					tris[#tris + 1] = v.z
+				end
+			end
+		end
+	end
+
+	return tris
+end
 
 local function isWaterMaterial(name)
 	local prop = Material(name):GetString("$surfaceprop")
@@ -401,13 +476,13 @@ local function buildMeshes()
 	for key, g in pairs(groups) do
 		if #g.verts >= 3 then
 			local nonWater = not isWaterMaterial(g.materials[1])
-			local fogEnd = not nonWater and prepareWaterBodyMaterials(g.materials) or nil
+			local above, below
+			if not nonWater then above, below = prepareWaterBodyMaterials(g.materials) end
 			local normalmap = Material(g.materials[1]):GetString("$normalmap") or "dev/water_normal"
-			local murk = fogEnd and math.Clamp(MURK_REF_FOG_END / fogEnd, MURK_MIN, MURK_MAX) or 1
 
 			local body = {
 				verts = g.verts, model = g.model, normalmap = normalmap, body = g.body, su = g.su, ou = g.ou, sv = g.sv, ov = g.ov,
-				murk = math.floor(murk / MURK_MAX * 255 + 0.5) / 255 * MURK_MAX, clusters = g.clusters, nonWater = nonWater,
+				fogAbove = waterFog(above), fogBelow = waterFog(below), clusters = g.clusters, nonWater = nonWater,
 				frozen = g.frozen, sky = g.sky,
 			}
 			if g.frozen then body.verts, body.lights = shaderpack.ice.Bake(g.verts) end
@@ -453,6 +528,8 @@ local function buildMeshes()
 	for _, w in pairs(walls) do
 		if w.model == 0 then writeWallMesh(w) end
 	end
+
+	shaderpack.skywall.SetExtra("water", skySeamTriangles())
 end
 
 local ENTITY_LOOKUP_INTERVAL = 1
@@ -515,11 +592,13 @@ local function initialize()
 		["$linearread_texture2"] = 1,
 		["$texture3"] = NOISE,
 		["$linearread_texture3"] = 1,
+		["$texture4"] = "vgui/black",
+		["$linearread_texture4"] = 1,
 		["$c0_x"] = 0, ["$c0_y"] = 0, ["$c0_z"] = 0, ["$c0_w"] = 0,
 		["$c1_x"] = 0, ["$c1_y"] = 0, ["$c1_z"] = 0, ["$c1_w"] = 0,
 		["$c2_x"] = 0, ["$c2_y"] = 0, ["$c2_z"] = 0, ["$c2_w"] = 0,
 		["$c3_x"] = 0, ["$c3_y"] = 0, ["$c3_z"] = 0, ["$c3_w"] = 0,
-	})
+	}, "screenspace_general_8tex")
 
 	SKY_MAT = CreateShaderMaterial("water_skyfill_" .. suffix, {
 		["$pixshader"] = "borealis_water_skyfill_ps30",
@@ -538,7 +617,7 @@ local function initialize()
 		["$ignorez"] = 0,
 		["$c0_x"] = 0, ["$c0_y"] = 0, ["$c0_z"] = 0, ["$c0_w"] = 0,
 		["$c1_x"] = 0, ["$c1_y"] = 0, ["$c1_z"] = 0, ["$c1_w"] = 0,
-		["$c2_x"] = 1, ["$c2_y"] = 0, ["$c2_z"] = 0, ["$c2_w"] = 0,
+		["$c2_x"] = 0, ["$c2_y"] = 0, ["$c2_z"] = 0, ["$c2_w"] = 0,
 	})
 
 	SURF_MAT = CreateShaderMaterial("water_surface_" .. suffix, {
@@ -580,6 +659,8 @@ local function initialize()
 		["$pixshader"] = "borealis_waterdepth_ps30",
 		["$vertexshader"] = vs,
 		["$alpha_blend"] = 0,
+		["$linearread_basetexture"] = 1,
+		["$c0_x"] = 0, ["$c0_y"] = 0, ["$c0_z"] = 0, ["$c0_w"] = 0,
 	}) or nil
 
 	buildMeshes()
@@ -707,8 +788,18 @@ local function bodySkyColors(g)
 end
 
 local depthWanted = true
-local rainConstants = Matrix()
+local rainConstants, fogConstants = Matrix(), Matrix()
 local frameSun, frameLutWeight = Vector(0, 0, 1), 0
+
+local skyFromBelowFog
+
+local function setWaterFog(mat, g)
+	local fromBelow = g.sky and skyFromBelowFog
+	local fog = fromBelow or not g.sky and EyePos().z < g.surfaceZ and g.fogBelow or g.fogAbove
+	local a, t, f = fog.absorb, fog.tint, fog.reflect
+	fogConstants:SetUnpacked(a.x, a.y, a.z, 0, t[1], t[2], t[3], t[4], f.x, f.y, f.z, fromBelow and 1 or 0, 0, 0, 0, 0)
+	mat:SetMatrix("$invviewprojmat", fogConstants)
+end
 
 local function drawBody(mat, g, msh, wall, wallInvW, wallInvH, frozenMode)
 	rainConstants:SetField(1, 2, g.openness)
@@ -722,6 +813,7 @@ local function drawBody(mat, g, msh, wall, wallInvW, wallInvH, frozenMode)
 	setConstant(mat, "$c2", hr, hg, hb, bodySunlit(g, frameSun))
 	setConstant(mat, "$c0", nil, zr, zg, zb)
 	mat:SetFloat("$c1_w", frameLutWeight * g.openness)
+	setWaterFog(mat, g)
 	render.SetMaterial(mat)
 	msh:Draw()
 end
@@ -801,7 +893,7 @@ local MAX_POLY_TRIS, MAX_TILE_TRIS = 21000, 63000
 
 local polyPosition = Vector()
 
-local function fillPolys(msh, polys, first, last, tris, lift, uv, murkByte)
+local function fillPolys(msh, polys, first, last, tris, lift, uv)
 	mesh.Begin(msh, MATERIAL_TRIANGLES, tris)
 	for p = first, last do
 		local poly = polys[p]
@@ -814,7 +906,7 @@ local function fillPolys(msh, polys, first, last, tris, lift, uv, murkByte)
 				else
 					mesh.TexCoord(0, 0, 0)
 				end
-				mesh.Color(murkByte, math.floor(v[4] + 0.5), math.floor(v[5] + 0.5), math.floor(v[6] + 0.5))
+				mesh.Color(0, math.floor(v[4] + 0.5), math.floor(v[5] + 0.5), math.floor(v[6] + 0.5))
 				mesh.AdvanceVertex()
 			end
 		end
@@ -824,7 +916,6 @@ end
 
 local function writePolys(g, polys, lift, uv)
 	local out = {}
-	local murkByte = math.floor(g.murk / MURK_MAX * 255 + 0.5)
 	local first, total = 1, 0
 	while first <= #polys do
 		local tris, last = 0, first - 1
@@ -836,7 +927,7 @@ local function writePolys(g, polys, lift, uv)
 		if tris == 0 then break end
 
 		local msh = Mesh(SURF_MAT)
-		local ok, err = pcall(fillPolys, msh, polys, first, last, tris, lift, uv, murkByte)
+		local ok, err = pcall(fillPolys, msh, polys, first, last, tris, lift, uv)
 		if not ok then
 			pcall(mesh.End)
 			msh:Destroy()
@@ -1111,6 +1202,70 @@ local function farthestCorner(box, eye)
 	return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+local SKY_DEPTH = 4000
+local DEPTH_COPY_FLAGS, DEPTH_COPY_FORMAT = 1 + 4 + 8, 27
+local flatBox = {}
+
+local function bodyReach(g, eye)
+	if g.worldBox then return farthestCorner(g.worldBox, eye) end
+	if g.model ~= 0 then return math.huge end
+
+	flatBox[1], flatBox[2], flatBox[3], flatBox[4], flatBox[5], flatBox[6] = g.minX, g.minY, g.surfaceZ, g.maxX, g.maxY, g.surfaceZ
+
+	return farthestCorner(flatBox, eye)
+end
+
+local depthPvs, depthSkyVisible = nil, false
+
+local function drawSurfaceDepth()
+	for _, g in pairs(meshes) do
+		if bodyDrawable(g, depthPvs, depthSkyVisible) then g.mesh:Draw() end
+	end
+	for _, w in pairs(walls) do
+		if wallDrawable(w, depthPvs, depthSkyVisible) then w.mesh:Draw() end
+	end
+end
+
+local function drawFarDepth()
+	for _, g in pairs(meshes) do
+		if g.worldBox and bodyDrawable(g, depthPvs, true) then g.mesh:Draw() end
+	end
+	for _, w in pairs(walls) do
+		if w.worldBox and wallDrawable(w, depthPvs, true) then w.mesh:Draw() end
+	end
+end
+
+local function surfaceReachesSky(eye)
+	for _, g in pairs(meshes) do
+		if bodyDrawable(g, depthPvs, depthSkyVisible) and bodyReach(g, eye) > SKY_DEPTH then return true end
+	end
+	for _, w in pairs(walls) do
+		if wallDrawable(w, depthPvs, depthSkyVisible) and bodyReach(w.parent, eye) > SKY_DEPTH then return true end
+	end
+
+	return false
+end
+
+local function writeDepthOverSky(draw)
+	local depth = depthslices.Depth()
+	if not depth then return end
+
+	local w, h = depth:Width(), depth:Height()
+	local copy = shaderpack.SizedRT("borealis_water_depthcopy", w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_NONE, DEPTH_COPY_FLAGS, DEPTH_COPY_FORMAT)
+	if not copy then return end
+
+	render.PushRenderTarget(depth)
+	render.CopyRenderTargetToTexture(copy)
+	render.OverrideBlend(true, BLEND_ONE, BLEND_ZERO, BLENDFUNC_ADD, BLEND_ONE, BLEND_ZERO, BLENDFUNC_ADD)
+	DEPTH_MAT:SetTexture("$basetexture", copy)
+	setConstant(DEPTH_MAT, "$c0", 1 / w, 1 / h, 1)
+	render.SetMaterial(DEPTH_MAT)
+	draw()
+	setConstant(DEPTH_MAT, "$c0", 0, 0, 0)
+	render.OverrideBlend(false)
+	render.PopRenderTarget()
+end
+
 local function drawFarSky(eyePos, pvs, writeDepth)
 	local skyDepth = shaderpack.skybox3d.DepthTexture()
 	if not skyDepth then return end
@@ -1143,15 +1298,12 @@ local function drawFarSky(eyePos, pvs, writeDepth)
 	render.OverrideDepthEnable(false, false)
 
 	if writeDepth and DEPTH_MAT and depthslices.BeginDepthWrite() then
+		depthPvs = pvs
 		render.DepthRange(1, 1)
 		render.SetMaterial(DEPTH_MAT)
-		for _, g in pairs(meshes) do
-			if g.worldBox and bodyDrawable(g, pvs, true) then g.mesh:Draw() end
-		end
-		for _, wb in pairs(walls) do
-			if wb.worldBox and wallDrawable(wb, pvs, true) then wb.mesh:Draw() end
-		end
+		drawFarDepth()
 		depthslices.EndDepthWrite()
+		writeDepthOverSky(drawFarDepth)
 	end
 	render.DepthRange(0, 1)
 	cam.PopModelMatrix()
@@ -1171,10 +1323,12 @@ local function drawIceWalls(writeDepth)
 	end
 end
 
-local function drawSurface(eyePos, eyeUnderwater, writeDepth)
+local function drawSurface(eyePos, eyeUnderwater, writeDepth, belowFog)
+	skyFromBelowFog = belowFog
 	local pvs = visibleClusters(eyePos)
 	local skybox3d = shaderpack.skybox3d
-	local skyVisible = not eyeUnderwater and skybox3d ~= nil and skybox3d.Visible(eyePos)
+	local skyVisible = skybox3d ~= nil and skybox3d.Visible(eyePos)
+	local skyWalls = skyVisible and not eyeUnderwater
 	local anyDrawable = false
 	for _, g in pairs(meshes) do
 		if bodyDrawable(g, pvs, skyVisible) then
@@ -1184,7 +1338,7 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	end
 	if not anyDrawable then
 		for _, w in pairs(walls) do
-			if wallDrawable(w, pvs, skyVisible) then
+			if wallDrawable(w, pvs, skyWalls) then
 				anyDrawable = true
 				break
 			end
@@ -1235,9 +1389,11 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 	if eyeUnderwater then render.ClearStencil() end
 	for _, g in pairs(meshes) do
 		if bodyDrawable(g, pvs, skyVisible) then
-			local wall = g.sky and "vgui/black" or wallTex
+			local skyBelow = g.sky and eyeUnderwater
+			local wall = g.sky and not skyBelow and "vgui/black" or wallTex
 			local damaged = damageMeshes(g, eyeUnderwater)
 			local solidBelow = eyeUnderwater and g.frozen and not g.sky
+			if skyBelow then render.DepthRange(0, 0) end
 			if damaged then
 				drawDamagedBody(g, damaged, wall, invW, invH, waveRT or "vgui/black", writeDepth, eyeUnderwater, solidBelow)
 			else
@@ -1245,26 +1401,24 @@ local function drawSurface(eyePos, eyeUnderwater, writeDepth)
 				drawBody(SURF_MAT, g, eyeUnderwater and underMesh(g) or g.mesh, wall, invW, invH)
 				if solidBelow then markUnderside(false) end
 			end
+			if skyBelow then render.DepthRange(0, 1) end
 		end
 	end
 	for _, w in pairs(walls) do
-		if wallDrawable(w, pvs, skyVisible) then drawBody(WALL_MAT, w.parent, w.mesh, w.sky and "vgui/black" or wallTex, invW, invH) end
+		if wallDrawable(w, pvs, skyWalls) then drawBody(WALL_MAT, w.parent, w.mesh, w.sky and "vgui/black" or wallTex, invW, invH) end
 	end
 	render.OverrideDepthEnable(false, false)
 
 	if writeDepth and DEPTH_MAT and depthslices.BeginDepthWrite() then
+		depthPvs, depthSkyVisible = pvs, skyVisible
 		render.SetMaterial(DEPTH_MAT)
-		for _, g in pairs(meshes) do
-			if bodyDrawable(g, pvs, skyVisible) then g.mesh:Draw() end
-		end
-		for _, w in pairs(walls) do
-			if wallDrawable(w, pvs, skyVisible) then w.mesh:Draw() end
-		end
+		drawSurfaceDepth()
 		depthslices.EndDepthWrite()
+		if surfaceReachesSky(eyePos) then writeDepthOverSky(drawSurfaceDepth) end
 	end
 	cam.PopModelMatrix()
 
-	if skyVisible then drawFarSky(eyePos, pvs, writeDepth) end
+	if skyWalls then drawFarSky(eyePos, pvs, writeDepth) end
 
 	return true
 end
@@ -1421,7 +1575,7 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 			ProtectedCall(drawAbove)
 		end
 
-		local drawn = drawSurface(eyePos, true, false)
+		local drawn = drawSurface(eyePos, true, false, body and body.fogBelow or DEFAULT_FOG)
 		render.SetStencilEnable(drawn)
 		render.SetStencilWriteMask(0)
 		render.SetStencilTestMask(UNDERSIDE_BIT)
@@ -1438,6 +1592,7 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 	depthslices.Capture()
 	UNDER_MAT:SetTexture("$basetexture", depthslices.Frame())
 	UNDER_MAT:SetTexture("$texture1", depthslices.Depth())
+	UNDER_MAT:SetTexture("$texture4", shaderpack.skywall.Texture())
 
 	local fwd = EyeAngles():Forward()
 	UNDER_MAT:SetTexture("$texture2", body and body.normalmap or "dev/water_normal")
@@ -1445,7 +1600,11 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 	setConstant(UNDER_MAT, "$c1", fwd.x, fwd.y, fwd.z, CurTime() % 3600)
 
 	local _, _, _, zr, zg, zb = bodySkyColors(body)
-	setConstant(UNDER_MAT, "$c2", zr, zg, zb, body and body.murk or 1)
+	setConstant(UNDER_MAT, "$c2", zr, zg, zb)
+	local fog = body and body.fogBelow or DEFAULT_FOG
+	local a, t = fog.absorb, fog.tint
+	fogConstants:SetUnpacked(a.x, a.y, a.z, 0, t[1], t[2], t[3], t[4], 0, 0, 0, 0, 0, 0, 0, 0)
+	UNDER_MAT:SetMatrix("$viewprojmat", fogConstants)
 
 	local sun = sunDir()
 	eyeSurfacePoint:SetUnpacked(eyePos.x, eyePos.y, surfaceZ + SUN_TRACE_HEIGHT)
@@ -1459,7 +1618,7 @@ local function drawTranslucent(bDepth, bSkybox, bSkybox3D)
 	SUN_MAT:SetTexture("$basetexture", body and body.normalmap or "dev/water_normal")
 	setConstant(SUN_MAT, "$c0", eyePos.x, eyePos.y, eyePos.z, surfaceZ)
 	setConstant(SUN_MAT, "$c1", sun.x, sun.y, sun.z, CurTime() % 3600)
-	setConstant(SUN_MAT, "$c2", body and body.murk or 1, sunlit)
+	setConstant(SUN_MAT, "$c2", a.x, a.y, a.z, sunlit)
 	render.OverrideDepthEnable(true, true)
 	drawScreenQuad(SUN_MAT, eyePos, (render.GetViewSetup(true).zfar or 30000) * SUN_FAR)
 	render.OverrideDepthEnable(false, false)
@@ -1665,6 +1824,7 @@ local function stop()
 	shaderpack.wakes.Stop()
 	hideSun(false)
 	removeMeshes()
+	shaderpack.skywall.SetExtra("water", nil)
 	restoreWaterMaterials()
 end
 

@@ -2,11 +2,14 @@ const float4 Constants0 : register(c0);
 const float4 Constants1 : register(c1);
 const float4 Constants2 : register(c2);
 const float4 Constants3 : register(c3);
+const float4 Constants11 : register(c11);
+const float4 Constants12 : register(c12);
 
 sampler Frame : register(s0);
 sampler Depth : register(s1);
 sampler NormalMap : register(s2);
 sampler3D Noise : register(s3);
+sampler SkyWall : register(s4);
 
 #include "include/water_waves.hlsl"
 #include "include/slices.hlsl"
@@ -17,11 +20,11 @@ sampler3D Noise : register(s3);
 #define EYE_FORWARD  Constants1.xyz
 #define TIME         Constants1.w
 #define ZENITH_COLOR Constants2.xyz
-#define MURK         Constants2.w
 #define SUN_DIR      Constants3.xyz
 #define SUNLIT       Constants3.w
+#define WATER_ABSORB Constants11.xyz
+#define WATER_TINT   Constants12
 
-#define SKY_DEPTH_TOLERANCE 2.0
 #define FAR 100000.0
 
 
@@ -58,8 +61,8 @@ float4 main(PS_IN i) : COLOR
 	float3 scene = original;
 	float3 ray = normalize(i.wpos - EYE_POS);
 
-	float depth = SceneDepth(tex2D(Depth, uv).r * DEPTH_SCALE, frame.a);
-	bool beyondDepth = depth <= 0.0 || abs(depth - DEPTH_SCALE) < SKY_DEPTH_TOLERANCE;
+	float depth = SeabedDepth(tex2D(Depth, uv).r, frame.a, tex2D(SkyWall, uv).r);
+	bool beyondDepth = depth >= SEABED_FAR;
 	float sceneDistance = beyondDepth ? FAR : depth / max(dot(ray, EYE_FORWARD), 0.05);
 
 	float3 underwaterSun = -SUN_DIR;
@@ -73,7 +76,7 @@ float4 main(PS_IN i) : COLOR
 	float surfaceDistance = ray.z > 0.0 ? eyeDepth / ray.z : FAR;
 	float waterDistance = min(sceneDistance, surfaceDistance);
 
-	float3 color = WaterAttenuate(scene, waterDistance * MURK, WaterInScatter(ZENITH_COLOR, ray, eyeDepth * MURK));
+	float3 color = WaterAttenuate(scene, waterDistance, WATER_ABSORB, WaterInScatter(ZENITH_COLOR, WATER_TINT, WATER_ABSORB, ray, eyeDepth));
 
 	float marchRange = min(waterDistance, SHAFT_RANGE);
 	float stepLength = marchRange / SHAFT_STEPS;
@@ -82,7 +85,7 @@ float4 main(PS_IN i) : COLOR
 	float cosTheta = dot(ray, -underwaterSun);
 	float g2 = SHAFT_G * SHAFT_G;
 	float phase = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * SHAFT_G * cosTheta, 1e-3), 1.5);
-	float skyBrightness = min(dot(ZENITH_COLOR, float3(0.2126, 0.7152, 0.0722)) / WATER_SCATTER_REF_LUMA, 1.5);
+	float skyBrightness = min(WaterLuma(ZENITH_COLOR) / WATER_SCATTER_REF_LUMA, 1.5);
 
 	float3 shafts = 0;
 	[loop]
@@ -95,7 +98,7 @@ float4 main(PS_IN i) : COLOR
 		float focus = WaveCausticLod(NormalMap, entry, TIME, SHAFT_FOCUS_DEPTH, SHAFT_LOD, SHAFT_EPSILON);
 		float swell = WaveNoise(Noise, float3(entry / SWELL_TILE - TIME * SWELL_DRIFT, TIME * SWELL_EVOLVE));
 		focus += SHAFT_SWELL * (swell * swell - 0.33);
-		float3 transmission = exp(-WATER_ABSORB * MURK * (below / max(-underwaterSun.z, 0.05) + t));
+		float3 transmission = exp(-WATER_ABSORB * (below / max(-underwaterSun.z, 0.05) + t));
 		shafts += transmission * max(1.0 + SHAFT_CONTRAST * (focus - 1.0), 0.0);
 	}
 

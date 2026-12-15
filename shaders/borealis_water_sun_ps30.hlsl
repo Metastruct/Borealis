@@ -14,8 +14,8 @@ sampler3D Noise : register(s1);
 #define SURFACE_Z Constants0.w
 #define SUN_DIR   Constants1.xyz
 #define TIME      Constants1.w
-#define MURK      Constants2.x
-#define SUNLIT    Constants2.y
+#define WATER_ABSORB Constants2.xyz
+#define SUNLIT       Constants2.w
 
 static const float3 SUN_COLOR    = float3(8.0, 7.0, 6.0);
 static const float3 SUNSET_COLOR = float3(8.0, 3.5, 1.2);
@@ -63,7 +63,7 @@ float4 main(PS_IN i) : COLOR
 	float spread = sqrt((disc + 2.0) / (SUN_DISC + 2.0));
 
 	float3 sunColor = lerp(SUNSET_COLOR, SUN_COLOR, saturate(SUN_DIR.z * 4.0));
-	float3 sunThroughWater = exp(-WATER_ABSORB * min(surfaceDistance, eyeDepth + SUN_MAX_SLANT) * MURK);
+	float3 sunThroughWater = exp(-WATER_ABSORB * min(surfaceDistance, eyeDepth + SUN_MAX_SLANT));
 	float sunVisible = saturate((SUN_DIR.z + 0.02) * 25.0) * SUNLIT * (ray.z > 0.0 ? 1.0 : 0.0);
 
 	float3 light = pow(sunAlignment, disc) * spread + SUN_HALO * pow(sunAlignment, 40.0);

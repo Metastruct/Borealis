@@ -6,6 +6,9 @@ const float4 Constants11 : register(c11);
 const float4 Constants12 : register(c12);
 const float4 Constants13 : register(c13);
 const float4 Constants14 : register(c14);
+const float4 Constants15 : register(c15);
+const float4 Constants16 : register(c16);
+const float4 Constants17 : register(c17);
 
 sampler Frame : register(s0);
 sampler Depth : register(s1);
@@ -20,6 +23,9 @@ sampler SkyWall : register(s6);
 #define LUT_SCALE   Constants3.w
 #define FROZEN      (Constants12.y > 0.5)
 #define INV_SCREEN  Constants12.zw
+#define WATER_ABSORB Constants15.xyz
+#define WATER_TINT   Constants16
+#define REFLECT_TINT Constants17.xyz
 
 #define REFRACTION 12.0
 #define F0         0.02
@@ -58,7 +64,6 @@ float4 main(PS_IN i) : COLOR
     ClipSkyWall(SkyWall, i.vpos, INV_SCREEN, i.spos.w);
     float TIME = FROZEN ? 0.0 : Constants0.x;
     float3 EYE_POS = Constants1.xyz;
-    float MURK = DecodeMurk(i.color.r);
     float3 HORIZON_COLOR = Constants2.xyz;
     float3 ZENITH_COLOR = Constants0.yzw;
 
@@ -80,18 +85,18 @@ float4 main(PS_IN i) : COLOR
     uv += float2(abs(ddx(uv).x), abs(ddy(uv).y)) * 0.5;
     float2 wobble = slope / i.spos.w * REFRACTION;
     float4 frame = tex2D(Frame, uv + wobble);
-    float thickness = SceneDepth(tex2D(Depth, uv + wobble).r * DEPTH_SCALE, frame.a) - i.spos.w;
+    float thickness = SeabedDepth(tex2D(Depth, uv + wobble).r, frame.a, tex2D(SkyWall, uv + wobble).r) - i.spos.w;
     if (thickness < 0) {
         frame = tex2D(Frame, uv);
-        thickness = SceneDepth(tex2D(Depth, uv).r * DEPTH_SCALE, frame.a) - i.spos.w;
+        thickness = SeabedDepth(tex2D(Depth, uv).r, frame.a, tex2D(SkyWall, uv).r) - i.spos.w;
     }
 
-    float3 transmitted = WaterAttenuate(frame.rgb, thickness * MURK, WaterScatter(ZENITH_COLOR));
+    float3 transmitted = WaterAttenuate(frame.rgb, thickness, WATER_ABSORB, WaterScatter(ZENITH_COLOR, WATER_TINT));
     if (FROZEN) transmitted *= ICE_TINT;
 
     float cosTheta = saturate(dot(-viewDir, normal));
     float f = F0 + (1 - F0) * pow(1 - cosTheta, 5);
-    float3 color = lerp(transmitted, SkyColor(reflect(viewDir, normal), HORIZON_COLOR, ZENITH_COLOR), f);
+    float3 color = lerp(transmitted, SkyColor(reflect(viewDir, normal), HORIZON_COLOR, ZENITH_COLOR) * REFLECT_TINT, f);
 
     return float4(color, ExactDepthAlpha(i.spos.w));
 }

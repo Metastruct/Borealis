@@ -1,5 +1,4 @@
 #define DEPTH_SCALE 4000.0
-#define SKY_EPS     0.0005
 #define SLICES      32.0
 #define SLICE_NEAR  16.0
 #define SLICE_RATIO 1.2219785
@@ -13,7 +12,7 @@ float ExactDepthAlpha(float viewDepth)
 
 bool IsSkyDepth(float depthSample)
 {
-	return depthSample <= 0.0 || abs(depthSample - 1.0) < SKY_EPS;
+	return depthSample <= 0.0 || depthSample == 1.0;
 }
 
 float SliceDepth(float d, float code, float samples)

@@ -6,6 +6,9 @@ const float4 Constants11 : register(c11);
 const float4 Constants12 : register(c12);
 const float4 Constants13 : register(c13);
 const float4 Constants14 : register(c14);
+const float4 Constants15 : register(c15);
+const float4 Constants16 : register(c16);
+const float4 Constants17 : register(c17);
 
 sampler Frame : register(s0);
 sampler Depth : register(s1);
@@ -33,6 +36,10 @@ sampler Wakes : register(s7);
 #define BRIGHTNESS  Constants14.y
 #define INV_SCREEN  Constants12.zw
 #define WAKE_EYE    Constants14.zw
+#define WATER_ABSORB Constants15.xyz
+#define WATER_TINT   Constants16
+#define REFLECT_TINT Constants17.xyz
+#define ABOVE_IS_SKY (Constants17.w > 0.5)
 #define FOG_RANGE   5000.0
 
 #define WAKE_LEVEL  512.0
@@ -224,15 +231,22 @@ float2 WakeParallax(float2 p, float3 viewDir, WakeSel w) {
     {
         float s = 1.0;
         float sPrev = -1.0;
+        bool found = false;
         [loop] for (int k = 0; k <= WAKE_POM_STEPS; k++)
         {
-            float t = -1.0 + 2.0 * k / WAKE_POM_STEPS;
-            if (dir.z * t <= WakeHeight(p + dir.xy * t, w))
+            [branch] if (!found)
             {
-                s = t;
-                break;
+                float t = -1.0 + 2.0 * k / WAKE_POM_STEPS;
+                if (dir.z * t <= WakeHeight(p + dir.xy * t, w))
+                {
+                    s = t;
+                    found = true;
+                }
+                else
+                {
+                    sPrev = t;
+                }
             }
-            sPrev = t;
         }
 
         [loop] for (int r = 0; r < WAKE_POM_REFINE; r++)
@@ -280,17 +294,24 @@ float3 IceColor(float3 baked, float3 normal, float3 albedo) {
 
 float4 main(PS_IN i) : COLOR
 {
-    ClipSkyWall(SkyWall, i.vpos, INV_SCREEN, i.spos.w);
+    [branch] if (ABOVE_IS_SKY)
+    {
+        float wall = tex2Dlod(SkyWall, float4((i.vpos + 0.5) * INV_SCREEN, 0.0, 0.0)).r * DEPTH_SCALE;
+        float scene = tex2Dlod(Depth, float4(ClipToUV(i.spos), 0.0, 0.0)).r * DEPTH_SCALE;
+        clip(wall > 0.0 && scene * SKYWALL_SLACK + SKYWALL_BIAS >= wall ? 1.0 : -1.0);
+    }
+    else
+    {
+        ClipSkyWall(SkyWall, i.vpos, INV_SCREEN, i.spos.w);
+    }
     float TIME = Constants0.x;
     float3 EYE_POS = Constants1.xyz;
     bool FROM_BELOW = EYE_POS.z < i.wpos.z;
-    float MURK = DecodeMurk(i.color.r);
     float3 HORIZON_COLOR = Constants2.xyz;
     float3 ZENITH_COLOR = Constants0.yzw;
     float3 SUN_DIR = Constants3.xyz;
     float SUNLIT = Constants2.w;
 
-    const float SKY_DEPTH_TOLERANCE = 2.0;
     const float SSR_MAX_DISTANCE = 32000.0;
     const float SSR_MIN_THICKNESS = 16.0;
     const float SSR_THICKNESS_RATIO = 0.03;
@@ -382,7 +403,7 @@ float4 main(PS_IN i) : COLOR
     slope *= 1 - pow(flatFresnel, 8);
 
     float3 normal = normalize(float3(-slope.x, -slope.y, 1.0));
-    float3 skyScatter = WaterScatter(ZENITH_COLOR);
+    float3 skyScatter = WaterScatter(ZENITH_COLOR, WATER_TINT);
     float sunUp = saturate(SUN_DIR.z * 10.0);
 
     float3 transmitted;
@@ -394,21 +415,21 @@ float4 main(PS_IN i) : COLOR
     if (!FROM_BELOW) {
         float2 wobble = (normal.xy / i.spos.w) * ABOVE_REFRACTION;
         float4 frame = tex2D(Frame, uv + wobble);
-        float depth = SceneDepth(tex2D(Depth, uv + wobble).r * DEPTH_SCALE, frame.a);
+        float depth = SeabedDepth(tex2D(Depth, uv + wobble).r, frame.a, tex2D(SkyWall, uv + wobble).r);
         float thickness = depth - i.spos.w;
 
         if (thickness < 0) {
             frame = tex2D(Frame, uv);
-            depth = SceneDepth(tex2D(Depth, uv).r * DEPTH_SCALE, frame.a);
+            depth = SeabedDepth(tex2D(Depth, uv).r, frame.a, tex2D(SkyWall, uv).r);
             thickness = depth - i.spos.w;
         }
 
         float3 seabedPos = EYE_POS + (i.wpos - EYE_POS) * (depth / i.spos.w);
-        bool seabedSky = abs(depth - DEPTH_SCALE) < SKY_DEPTH_TOLERANCE;
+        bool seabedSky = depth >= SEABED_FAR;
         float caustics = CausticLight(NormalMap, seabedPos, EYE_POS, i.wpos.z, SUN_DIR, TIME);
         frame.rgb *= seabedSky || frozen ? 1.0 : lerp(1.0, caustics, SUNLIT);
 
-        transmitted = WaterAttenuate(frame.rgb, thickness * MURK, skyScatter);
+        transmitted = WaterAttenuate(frame.rgb, thickness, WATER_ABSORB, skyScatter);
         [branch] if (frozen)
         {
             float3 scatter = IceColor(i.color.gba, float3(0.0, 0.0, 1.0), ICE_ALBEDO * ICE_SCATTER);
@@ -425,7 +446,7 @@ float4 main(PS_IN i) : COLOR
         float2 wobble = -slope / i.spos.w * BELOW_REFRACTION;
         float3 bentDir = normalize(viewDir + float3(-slope * BELOW_SKY_BEND, 0.0));
         float3 sky = SkyColor(bentDir, HORIZON_COLOR, ZENITH_COLOR);
-        transmitted = WorldAbove(uv + wobble, sky);
+        transmitted = ABOVE_IS_SKY ? sky : WorldAbove(uv + wobble, sky);
 
         float eyeDepth = max(i.wpos.z - EYE_POS.z, 0.0);
         float radius = lerp(BELOW_WINDOW_RADIUS_SURFACE, BELOW_WINDOW_RADIUS, smoothstep(0.0, BELOW_WINDOW_SHRINK_DEPTH, eyeDepth));
@@ -435,77 +456,93 @@ float4 main(PS_IN i) : COLOR
         f = lerp(BELOW_SHEET_OPACITY * window, 1.0, grazing);
 
         reflectDir = reflect(viewDir, -normal);
-        fallbackColor = WaterInScatter(ZENITH_COLOR, viewDir, eyeDepth * MURK) * BELOW_SHEET_BRIGHTNESS;
+        fallbackColor = WaterInScatter(ZENITH_COLOR, WATER_TINT, WATER_ABSORB, viewDir, eyeDepth) * BELOW_SHEET_BRIGHTNESS;
     }
 
     float spec = pow(saturate(dot(reflectDir, SUN_DIR)), SUN_SHINYNESS);
 
     bool hit = false;
     float3 hitColor = fallbackColor;
+    float2 hitUV = 0.0;
+    float hitT = 0.0;
     float stepFactor = pow(SSR_MAX_DISTANCE / 10.0, 1.0 / 31.0);
     float t = 10.0;
     float tPrev = 0.0;
+    bool done = false;
 
     [loop]
     for (int step = 1; step <= 32; step++)
     {
-        float3 P = i.wpos + reflectDir * t;
-        float4 projected = ProjectToClip(P, i);
-        float2 projectedUV = ClipToUV(projected);
-
-        if (projectedUV.x < 0 || projectedUV.y < 0 || projectedUV.x > 1 || projectedUV.y > 1)
-            break;
-
-        float projectedDepth = tex2Dlod(Depth, float4(projectedUV, 0, 0)).r * DEPTH_SCALE;
-        float behind = projected.w - projectedDepth;
-        bool projectedSky = abs(projectedDepth - DEPTH_SCALE) < SKY_DEPTH_TOLERANCE;
-        if (projectedDepth > 0 && projectedDepth < projected.w && behind < (t - tPrev) && !projectedSky)
+        [branch] if (!done)
         {
-            float tNear = tPrev;
-            float tFar = t;
-            float farBehind = behind;
-            float farDepth = projectedDepth;
-            [unroll]
-            for (int r = 1; r <= 5; r++)
+            float3 P = i.wpos + reflectDir * t;
+            float4 projected = ProjectToClip(P, i);
+            float2 projectedUV = ClipToUV(projected);
+
+            if (projectedUV.x < 0 || projectedUV.y < 0 || projectedUV.x > 1 || projectedUV.y > 1)
             {
-                float tMid = (tNear + tFar) * 0.5;
-                float4 refinement = ProjectToClip(i.wpos + reflectDir * tMid, i);
-                float2 refinementUV = ClipToUV(refinement);
-                float refinementDepth = tex2Dlod(Depth, float4(refinementUV, 0.0, 0.0)).r * DEPTH_SCALE;
-
-                if (refinementDepth < refinement.w && abs(refinementDepth - DEPTH_SCALE) >= SKY_DEPTH_TOLERANCE) {
-                    tFar = tMid;
-                    farBehind = refinement.w - refinementDepth;
-                    farDepth = refinementDepth;
-                } else {
-                    tNear = tMid;
-                }
+                done = true;
             }
+            else
+            {
+                float projectedSample = tex2Dlod(Depth, float4(projectedUV, 0, 0)).r;
+                float projectedDepth = projectedSample * DEPTH_SCALE;
+                float behind = projected.w - projectedDepth;
+                bool projectedSky = IsSkyDepth(projectedSample);
+                if (projectedDepth > 0 && projectedDepth < projected.w && behind < (t - tPrev) && !projectedSky)
+                {
+                    float tNear = tPrev;
+                    float tFar = t;
+                    float farBehind = behind;
+                    float farDepth = projectedDepth;
+                    [unroll]
+                    for (int r = 1; r <= 5; r++)
+                    {
+                        float tMid = (tNear + tFar) * 0.5;
+                        float4 refinement = ProjectToClip(i.wpos + reflectDir * tMid, i);
+                        float2 refinementUV = ClipToUV(refinement);
+                        float refinementSample = tex2Dlod(Depth, float4(refinementUV, 0.0, 0.0)).r;
+                        float refinementDepth = refinementSample * DEPTH_SCALE;
 
-            if (farBehind < max(SSR_MIN_THICKNESS, farDepth * SSR_THICKNESS_RATIO)) {
-                projectedUV = ClipToUV(ProjectToClip(i.wpos + reflectDir * tFar, i));
+                        if (refinementDepth < refinement.w && !IsSkyDepth(refinementSample)) {
+                            tFar = tMid;
+                            farBehind = refinement.w - refinementDepth;
+                            farDepth = refinementDepth;
+                        } else {
+                            tNear = tMid;
+                        }
+                    }
 
-                float4 projectedFrame = tex2Dlod(Frame, float4(projectedUV, 0.0, 0.0));
-                float fadeX = saturate(min(projectedUV.x, 1 - projectedUV.x) / 0.1);
-                float fadeY = saturate(min(projectedUV.y, 1 - projectedUV.y) / 0.1);
-                float weight = fadeX * fadeY * (FROM_BELOW ? saturate(-reflectDir.z / BELOW_SSR_GRAZING) : 1.0) * (frozen ? ICE_SSR : 1.0);
-                hit = true;
-                float3 reflected = FROM_BELOW ? WaterAttenuate(projectedFrame.rgb, tFar * MURK, fallbackColor) : lerp(HORIZON_COLOR * FOG_AMBIENT, projectedFrame.rgb, exp(-FogLayerDepth(FOG_DENSITY, FOG_BASE, FOG_FALLOFF, i.wpos.z, i.wpos.z + reflectDir.z * tFar, tFar)));
-                hitColor = lerp(fallbackColor, reflected, weight);
-                break;
+                    if (farBehind < max(SSR_MIN_THICKNESS, farDepth * SSR_THICKNESS_RATIO)) {
+                        hit = true;
+                        done = true;
+                        hitUV = ClipToUV(ProjectToClip(i.wpos + reflectDir * tFar, i));
+                        hitT = tFar;
+                    }
+                }
+
+                tPrev = t;
+                t = t * stepFactor;
             }
         }
+    }
 
-        tPrev = t;
-        t = t * stepFactor;
+    [branch] if (hit)
+    {
+        float4 projectedFrame = tex2Dlod(Frame, float4(hitUV, 0.0, 0.0));
+        float fadeX = saturate(min(hitUV.x, 1 - hitUV.x) / 0.1);
+        float fadeY = saturate(min(hitUV.y, 1 - hitUV.y) / 0.1);
+        float weight = fadeX * fadeY * (FROM_BELOW ? saturate(-reflectDir.z / BELOW_SSR_GRAZING) : 1.0) * (frozen ? ICE_SSR : 1.0);
+        float3 reflected = FROM_BELOW ? WaterAttenuate(projectedFrame.rgb, hitT, WATER_ABSORB, fallbackColor) : lerp(HORIZON_COLOR * FOG_AMBIENT, projectedFrame.rgb, exp(-FogLayerDepth(FOG_DENSITY, FOG_BASE, FOG_FALLOFF, i.wpos.z, i.wpos.z + reflectDir.z * hitT, hitT)));
+        hitColor = lerp(fallbackColor, reflected, weight);
     }
 
     if (!FROM_BELOW && hit)
         f *= 1.0 - RainHeavy(rain) * (1.0 - rainNear) * RAIN_HEAVY_FAR_BLUR;
 
-    float3 color = lerp(transmitted, hitColor, f * (1.0 - frost));
+    float3 color = lerp(transmitted, hitColor * REFLECT_TINT, f * (1.0 - frost));
     if (!FROM_BELOW)
-        color += SUN_COLOR * spec * f * (1.0 - frost) * sunUp * SUNLIT * skyClear * (hit ? 0.0 : 1.0);
+        color += SUN_COLOR * REFLECT_TINT * spec * f * (1.0 - frost) * sunUp * SUNLIT * skyClear * (hit ? 0.0 : 1.0);
 
     [branch] if (wakeFoam > 0.0 && !FROM_BELOW)
     {
