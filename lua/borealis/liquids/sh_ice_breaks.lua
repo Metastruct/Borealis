@@ -1977,7 +1977,7 @@ local function blocked(r)
 			local mins, maxs = e:WorldSpaceAABB()
 			if e:IsPlayer() and e:Alive() or e:IsNPC() then
 				if mins.z < r.z then return true end
-			else
+			elseif e:GetMoveType() == MOVETYPE_VPHYSICS then
 				local phys = e:GetPhysicsObject()
 				if IsValid(phys) and phys:IsMoveable() and mins.z < top and maxs.z > bottom then return true end
 			end
