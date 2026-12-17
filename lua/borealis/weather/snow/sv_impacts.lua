@@ -42,7 +42,7 @@ hook.Add("PostEntityFireBullets", "borealis_snow_impacts", function(ent, data)
 
 	local filter = RecipientFilter()
 	filter:AddPVS(tr.HitPos)
-	if IsValid(ent) and ent:IsPlayer() then filter:RemovePlayer(ent) end
+	if IsValid(ent) and ent:IsPlayer() and not game.SinglePlayer() then filter:RemovePlayer(ent) end
 	if filter:GetCount() == 0 then return end
 
 	sent = sent + 1

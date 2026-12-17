@@ -50,7 +50,7 @@ if SERVER then
 
 		local filter = RecipientFilter()
 		filter:AddPVS(pos)
-		if IsValid(ent) and ent:IsPlayer() then filter:RemovePlayer(ent) end
+		if IsValid(ent) and ent:IsPlayer() and not game.SinglePlayer() then filter:RemovePlayer(ent) end
 		if filter:GetCount() == 0 then return end
 
 		sent = sent + 1
