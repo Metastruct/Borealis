@@ -51,6 +51,9 @@ local ROTATIONS = {
 local REFREEZE = CreateConVar("sv_borealis_ice_refreeze", "300", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "Seconds before broken ice freezes over again, 0 keeps it broken")
 breaks.refreeze_cvar = REFREEZE
 
+local BREAKABLE = CreateConVar("sv_borealis_ice_breakable", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 makes ice unbreakable")
+breaks.breakable_cvar = BREAKABLE
+
 local floor, sqrt, abs, min, max = math.floor, math.sqrt, math.abs, math.min, math.max
 
 function breaks.Random(seed)
@@ -2049,7 +2052,7 @@ local function damagePosition(ent, dmg)
 end
 
 hook.Add("EntityTakeDamage", NET, function(ent, dmg)
-	if ent:GetClass() ~= CLASS then return end
+	if ent:GetClass() ~= CLASS or not BREAKABLE:GetBool() then return end
 
 	local kind = kindOf(dmg:GetDamageType())
 	if not kind then return end

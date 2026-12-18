@@ -1447,9 +1447,19 @@ local function buildWorld(tab, w, h)
 
 		branch = { from = bodyY + rowH - px(4), stubs = { bodyY + rowH + math.floor(rowH / 2) }, h = rowH * 2 + px(4) }
 
+		local breakable = ice.breaks and ice.breaks.breakable_cvar
+		if breakable then
+			local row = toggle(breakable, "Breakable", "Let players break the ice", rx + indent, bodyY + rowH * 2, colW - indent)
+			row.Grouped = true
+			row.IsLive = function() return ice.enabled_cvar:GetBool() end
+
+			branch.stubs[#branch.stubs + 1] = bodyY + rowH * 2 + math.floor(rowH / 2)
+			branch.h = branch.h + rowH
+		end
+
 		local refreeze = ice.breaks and ice.breaks.refreeze_cvar
 		if refreeze then
-			local sliderY = bodyY + rowH * 2 + px(4)
+			local sliderY = bodyY + branch.h
 			local slider = vgui.Create("BorealisSlider", tab)
 			slider:Setup("Refreeze", 0, 1800, 0, refreeze, "Set how long broken ice takes to freeze over")
 			slider.Grouped = true
@@ -1460,7 +1470,7 @@ local function buildWorld(tab, w, h)
 			slider:SetSize(colW - indent - px(6), sliderH)
 			lock(slider)
 
-			branch.stubs[2] = sliderY + math.floor(H.body / 2)
+			branch.stubs[#branch.stubs + 1] = sliderY + math.floor(H.body / 2)
 			branch.h = branch.h + sliderH + px(8)
 		end
 	end

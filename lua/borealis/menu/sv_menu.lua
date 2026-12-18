@@ -18,7 +18,7 @@ resource.AddFile("sound/borealis/menu/detent.wav")
 resource.AddFile("sound/borealis/menu/release.wav")
 
 local SEASONS = { [""] = true, summer = true, autumn = true, winter = true }
-local SERVER_TOGGLES = { sv_tod_enabled = true, sv_borealis_wind_push = true, sv_borealis_ice = true, sv_borealis_ice_slippery = true }
+local SERVER_TOGGLES = { sv_tod_enabled = true, sv_borealis_wind_push = true, sv_borealis_ice = true, sv_borealis_ice_slippery = true, sv_borealis_ice_breakable = true }
 
 local ACTIONS = {
 	time = function(arg, reason)
