@@ -76,14 +76,18 @@ local function weather()
 end
 
 local base, targetBase, nextTrace = nil, nil, 0
+local baseRes = {}
+local baseTrace = { start = Vector(), endpos = Vector(), mask = MASK_SOLID_BRUSHONLY, output = baseRes }
 
 local function currentBase()
 	local now = RealTime()
 	if now >= nextTrace then
 		nextTrace = now + BASE_TRACE_INTERVAL
-		local eye = EyePos()
-		local tr = util.TraceLine({ start = eye, endpos = eye - Vector(0, 0, 4000), mask = MASK_SOLID_BRUSHONLY })
-		if tr.Hit then targetBase = tr.HitPos.z + BASE_HEIGHT end
+		local ex, ey, ez = EyePos():Unpack()
+		baseTrace.start:SetUnpacked(ex, ey, ez)
+		baseTrace.endpos:SetUnpacked(ex, ey, ez - 4000)
+		util.TraceLine(baseTrace)
+		if baseRes.Hit then targetBase = baseRes.HitPos.z + BASE_HEIGHT end
 	end
 	if not targetBase then return base or EyePos().z - 24 end
 	if not base then base = targetBase end

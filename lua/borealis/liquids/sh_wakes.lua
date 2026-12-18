@@ -375,9 +375,12 @@ local function trackList(list, seen, now)
 	end
 end
 
+local trackedSeen = {}
+
 local function updateTracked()
 	local now = RealTime()
-	local seen = {}
+	local seen = trackedSeen
+	for e in pairs(seen) do seen[e] = nil end
 	trackList(candidates, seen, now)
 	trackList(farList, seen, now)
 
@@ -436,19 +439,19 @@ local function captureRect(px, py, w, h, ox, oy)
 	cam.End()
 end
 
-local corner = Vector()
-
 local function renderBox(e)
 	local lo, hi = e:GetRenderBounds()
-	local minX, minY, minZ, maxX, maxY, maxZ = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
-	for i = 0, 7 do
-		corner:SetUnpacked(bit.band(i, 1) == 0 and lo.x or hi.x, bit.band(i, 2) == 0 and lo.y or hi.y, bit.band(i, 4) == 0 and lo.z or hi.z)
-		local p = e:LocalToWorld(corner)
-		minX, minY, minZ = math.min(minX, p.x), math.min(minY, p.y), math.min(minZ, p.z)
-		maxX, maxY, maxZ = math.max(maxX, p.x), math.max(maxY, p.y), math.max(maxZ, p.z)
-	end
+	local m11, m12, m13, m14, m21, m22, m23, m24, m31, m32, m33, m34 = e:GetWorldTransformMatrix():Unpack()
+	local cx, cy, cz = (lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, (lo.z + hi.z) * 0.5
+	local hx, hy, hz = (hi.x - lo.x) * 0.5, (hi.y - lo.y) * 0.5, (hi.z - lo.z) * 0.5
+	local wx = m11 * cx + m12 * cy + m13 * cz + m14
+	local wy = m21 * cx + m22 * cy + m23 * cz + m24
+	local wz = m31 * cx + m32 * cy + m33 * cz + m34
+	local ex = math.abs(m11) * hx + math.abs(m12) * hy + math.abs(m13) * hz
+	local ey = math.abs(m21) * hx + math.abs(m22) * hy + math.abs(m23) * hz
+	local ez = math.abs(m31) * hx + math.abs(m32) * hy + math.abs(m33) * hz
 
-	return minX, minY, minZ, maxX, maxY, maxZ
+	return wx - ex, wy - ey, wz - ez, wx + ex, wy + ey, wz + ez
 end
 
 local function stamp(e, i, foam, splash, minX, minY, minZ, maxX, maxY, maxZ)

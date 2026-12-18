@@ -427,8 +427,8 @@ local planned = {}
 
 local function planDraw(track, i)
 	local s = track.stamp
-	local done = planned[track]
-	if done and done[i] then return end
+	local done, flag = planned[track] or 0, bit.lshift(1, i)
+	if bit.band(done, flag) ~= 0 then return end
 
 	local X0, Y0, w, h = levelRect(s, i)
 	if not X0 then
@@ -437,11 +437,7 @@ local function planDraw(track, i)
 		return
 	end
 
-	if not done then
-		done = {}
-		planned[track] = done
-	end
-	done[i] = true
+	planned[track] = bit.bor(done, flag)
 
 	local live = s.live and not liveHidden(s, i)
 	planCount = planCount + 1
@@ -537,11 +533,14 @@ local function redraw(track, i)
 	end
 end
 
+local stampSeen = {}
+
 local function collectStamps()
 	local now = RealTime()
 	planCount, dirtyCount = 0, 0
-	planned = {}
-	local seen = {}
+	for track in pairs(planned) do planned[track] = nil end
+	local seen = stampSeen
+	for e in pairs(seen) do seen[e] = nil end
 
 	for _, e in ipairs(candidates) do
 		if leavesTrail(e) then

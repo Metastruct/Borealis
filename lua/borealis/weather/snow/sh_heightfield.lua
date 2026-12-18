@@ -206,33 +206,41 @@ local function linkSpans(field, yield)
 end
 
 local function heapPush(h, item, key)
-	local i = #h + 1
-	h[i] = { key, item }
+	local keys, items = h.keys, h.items
+	local i = h.n + 1
+	h.n = i
+	keys[i], items[i] = key, item
 	while i > 1 do
 		local p = math.floor(i / 2)
-		if h[p][1] <= h[i][1] then break end
-		h[p], h[i] = h[i], h[p]
+		if keys[p] <= keys[i] then break end
+		keys[p], keys[i] = keys[i], keys[p]
+		items[p], items[i] = items[i], items[p]
 		i = p
 	end
 end
 
 local function heapPop(h)
-	local top = h[1]
-	local last = table.remove(h)
-	if #h > 0 then
-		h[1] = last
+	local keys, items, n = h.keys, h.items, h.n
+	local topKey, topItem = keys[1], items[1]
+	local lastKey, lastItem = keys[n], items[n]
+	keys[n], items[n] = nil, nil
+	n = n - 1
+	h.n = n
+	if n > 0 then
+		keys[1], items[1] = lastKey, lastItem
 		local i = 1
 		while true do
 			local l, r, m = i * 2, i * 2 + 1, i
-			if h[l] and h[l][1] < h[m][1] then m = l end
-			if h[r] and h[r][1] < h[m][1] then m = r end
+			if l <= n and keys[l] < keys[m] then m = l end
+			if r <= n and keys[r] < keys[m] then m = r end
 			if m == i then break end
-			h[m], h[i] = h[i], h[m]
+			keys[m], keys[i] = keys[i], keys[m]
+			items[m], items[i] = items[i], items[m]
 			i = m
 		end
 	end
 
-	return top[1], top[2]
+	return topKey, topItem
 end
 
 local function belowRise(span, edge)
@@ -240,7 +248,7 @@ local function belowRise(span, edge)
 end
 
 local function distanceField(distKey, edgeKey, seeds, yield, accept)
-	local h = {}
+	local h = { keys = {}, items = {}, n = 0 }
 	for _, seed in ipairs(seeds) do
 		local s, d = seed[1], seed[2]
 		if d < (s[distKey] or math.huge) then
@@ -251,7 +259,7 @@ local function distanceField(distKey, edgeKey, seeds, yield, accept)
 	end
 
 	local popped = 0
-	while #h > 0 do
+	while h.n > 0 do
 		local d, s = heapPop(h)
 		if d <= s[distKey] then
 			for k = 1, 8 do

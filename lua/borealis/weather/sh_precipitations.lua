@@ -834,7 +834,8 @@ do
 		BOOST_TIME = 2,
 	}
 
-	local coverTrace = { mask = bit.bor(CONTENTS_SOLID, CONTENTS_MOVEABLE, CONTENTS_WINDOW, CONTENTS_GRATE) }
+	local coverRes = {}
+	local coverTrace = { mask = bit.bor(CONTENTS_SOLID, CONTENTS_MOVEABLE, CONTENTS_WINDOW, CONTENTS_GRATE), start = Vector(), endpos = Vector(), output = coverRes }
 	local rainSounds = false
 	local raining = false
 	local loops = { owners = {}, dsp = {}, COVER_DSP = 30 }
@@ -857,30 +858,31 @@ do
 	local windState = { nextGust = 0 }
 
 	local function rainExposure()
-		local eye = EyePos()
-		coverTrace.start = eye
-		coverTrace.endpos = eye + UP * SKY_RANGE
+		local ex, ey, ez = EyePos():Unpack()
+		coverTrace.start:SetUnpacked(ex, ey, ez)
+		coverTrace.endpos:SetUnpacked(ex, ey, ez + SKY_RANGE)
 
-		local up = util.TraceLine(coverTrace)
-		if not up.Hit or up.HitSky then return 1, true end
+		util.TraceLine(coverTrace)
+		if not coverRes.Hit or coverRes.HitSky then return 1, true end
 
 		local nearestOpen = OPEN_SEARCH
 		openPhase = openPhase + OPEN_SPIN
 		for i = 0, OPEN_RAYS - 1 do
 			local a = openPhase + i * math.pi * 2 / OPEN_RAYS
-			local dir = Vector(math.cos(a), math.sin(a), 0)
-			coverTrace.start = eye
-			coverTrace.endpos = eye + dir * OPEN_SEARCH
-			local out = util.TraceLine(coverTrace)
-			local clear = out.Fraction * OPEN_SEARCH - 8
+			local dx, dy = math.cos(a), math.sin(a)
+			coverTrace.start:SetUnpacked(ex, ey, ez)
+			coverTrace.endpos:SetUnpacked(ex + dx * OPEN_SEARCH, ey + dy * OPEN_SEARCH, ez)
+			util.TraceLine(coverTrace)
+			local clear = coverRes.Fraction * OPEN_SEARCH - 8
 			for _, k in ipairs(OPEN_STEPS) do
 				local d = clear * k
 				if d <= 0 or d >= nearestOpen then break end
 
-				coverTrace.start = eye + dir * d
-				coverTrace.endpos = coverTrace.start + UP * SKY_RANGE
-				local u = util.TraceLine(coverTrace)
-				if not u.Hit or u.HitSky then
+				local px, py = ex + dx * d, ey + dy * d
+				coverTrace.start:SetUnpacked(px, py, ez)
+				coverTrace.endpos:SetUnpacked(px, py, ez + SKY_RANGE)
+				util.TraceLine(coverTrace)
+				if not coverRes.Hit or coverRes.HitSky then
 					nearestOpen = d
 					break
 				end
