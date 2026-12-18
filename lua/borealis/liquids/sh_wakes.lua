@@ -589,6 +589,9 @@ local function drawFootprints()
 		if splash.left <= 0 or not tracked[e] then pending[e] = nil end
 	end
 	capturing = false
+	for e in pairs(tracked) do
+		if IsValid(e) then e:InvalidateBoneCache() end
+	end
 	if firstPerson then
 		cam.Start3D()
 		ply:DrawModel()

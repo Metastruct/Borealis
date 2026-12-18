@@ -709,6 +709,10 @@ local function capture()
 		if not ok then ErrorNoHalt("[trails] capture: " .. tostring(err) .. "\n") end
 	end
 	capturing = false
+	for k = 1, m do
+		local e = plan[k].s.e
+		if IsValid(e) then e:InvalidateBoneCache() end
+	end
 	if firstPerson then
 		cam.Start3D()
 		ply:DrawModel()
