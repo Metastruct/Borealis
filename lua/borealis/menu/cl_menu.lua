@@ -1473,6 +1473,29 @@ local function buildWorld(tab, w, h)
 			branch.stubs[#branch.stubs + 1] = sliderY + math.floor(H.body / 2)
 			branch.h = branch.h + sliderH + px(8)
 		end
+
+		local rate = ice.breaks and ice.breaks.rate_cvar
+		if rate then
+			local sliderY = bodyY + branch.h
+			local slider = vgui.Create("BorealisSlider", tab)
+			slider:Setup("Break rate", 1, 120, 0, rate, "Limit how often the ice can crack each second")
+			slider.Grouped = true
+			slider.GetValue = function(s)
+				if s.Picked ~= nil then return s.Picked end
+
+				local value = rate:GetFloat()
+				return value <= 0 and s.Max or value
+			end
+			slider.Format = function(value) return value >= 120 and "NO LIMIT" or math.Round(value) .. " /S" end
+			slider.OnCommit = function(_, value) control("breakrate", value >= 120 and "0" or tostring(math.Round(value))) end
+			slider.IsLive = function() return ice.enabled_cvar:GetBool() and ice.breaks.breakable_cvar:GetBool() end
+			slider:SetPos(rx + indent, sliderY)
+			slider:SetSize(colW - indent - px(6), sliderH)
+			lock(slider)
+
+			branch.stubs[#branch.stubs + 1] = sliderY + math.floor(H.body / 2)
+			branch.h = branch.h + sliderH + px(8)
+		end
 	end
 
 	function tab:Paint()

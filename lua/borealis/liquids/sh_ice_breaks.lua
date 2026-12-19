@@ -51,8 +51,8 @@ local ROTATIONS = {
 local REFREEZE = CreateConVar("sv_borealis_ice_refreeze", "300", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "Seconds before broken ice freezes over again, 0 keeps it broken")
 breaks.refreeze_cvar = REFREEZE
 
-local BREAKABLE = CreateConVar("sv_borealis_ice_breakable", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 makes ice unbreakable")
-breaks.breakable_cvar = BREAKABLE
+breaks.breakable_cvar = CreateConVar("sv_borealis_ice_breakable", "1", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "0 makes ice unbreakable")
+breaks.rate_cvar = CreateConVar("sv_borealis_ice_break_rate", "30", bit.bor(FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY), "Most changes to the ice per second, 0 for no limit")
 
 local floor, sqrt, abs, min, max = math.floor, math.sqrt, math.abs, math.min, math.max
 
@@ -1843,6 +1843,24 @@ local nextId = 0
 local pendingAdd, pendingUpdate, pendingRemove = {}, {}, {}
 local syncs = {}
 local nextRebuild, nextRefreeze = 0, 0
+local REBUILD_SHARE = 0.1
+local tokens, lastRefill, quietUntil = 0, 0, 0
+
+local function allowChange()
+	local now = SysTime()
+	if now < quietUntil then return false end
+
+	local rate = breaks.rate_cvar:GetFloat()
+	if rate <= 0 then return true end
+
+	tokens = min(rate, tokens + (now - lastRefill) * rate)
+	lastRefill = now
+	if tokens < 1 then return false end
+
+	tokens = tokens - 1
+
+	return true
+end
 
 local function sendBatch(msg, items, write, send)
 	for first = 1, #items, CHUNK do
@@ -1943,6 +1961,8 @@ function breaks.Hit(ent, kind, pos, damage, force)
 				if kind == BLAST then
 					if r.tick == tick then return end
 				else
+					if not allowChange() then return end
+
 					local before = breaks.Field(r.x, r.y, r.z)
 					setEnergy(r, min(r.q + q, 65535))
 					pendingUpdate[r.id] = r
@@ -1953,6 +1973,8 @@ function breaks.Hit(ent, kind, pos, damage, force)
 			end
 		end
 	end
+
+	if not allowChange() then return end
 
 	local fx, fy = 0, 0
 	local len = force:Length()
@@ -2052,7 +2074,7 @@ local function damagePosition(ent, dmg)
 end
 
 hook.Add("EntityTakeDamage", NET, function(ent, dmg)
-	if ent:GetClass() ~= CLASS or not BREAKABLE:GetBool() then return end
+	if ent:GetClass() ~= CLASS or not breaks.breakable_cvar:GetBool() then return end
 
 	local kind = kindOf(dmg:GetDamageType())
 	if not kind then return end
@@ -2073,7 +2095,10 @@ hook.Add("Think", NET, function()
 
 	if dirty and now >= nextRebuild then
 		nextRebuild = now + REBUILD_INTERVAL
+		local start = SysTime()
 		rebuildPhysics()
+		local done = SysTime()
+		quietUntil = done + (done - start) * (1 / REBUILD_SHARE - 1)
 		wake()
 	end
 end)
